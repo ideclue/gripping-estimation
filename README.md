@@ -9,7 +9,7 @@ The split follows the public benchmark loader's numeric ordering. Trial disjoint
 
 ## Run all four notebooks in one Colab session
 
-Open [00_run_all.ipynb](00_run_all.ipynb) in Colab with a GPU runtime and run all cells. It launches 01-04 in child kernels from pinned sources (03 currently comes from Amanda's pinned revision because it is not on main), prompts once for your Hugging Face token, and stages every artifact under a fresh `WORK_ROOT` run directory. Set `EXISTING_MANIFEST`, `EXISTING_CNN`, `EXISTING_GNN`, or `GNN_WEIGHTS_DIR` to reuse finished work; set `WORK_ROOT` to persistent storage because Colab runtime storage is temporary.
+Open [00_run_all.ipynb](00_run_all.ipynb) in Colab with a GPU runtime and run all cells. By default it retrains the CNN baseline, the two CNN ablations, and all GNN variants, then runs evaluation. It launches 01-04 in child kernels from pinned sources (03 currently comes from Amanda's pinned revision because it is not on main), prompts once for your Hugging Face token, and stages every artifact under a fresh `WORK_ROOT` run directory. Set `EXISTING_MANIFEST`, `EXISTING_CNN`, `EXISTING_GNN`, or `GNN_WEIGHTS_DIR` to reuse finished work; set `WORK_ROOT` to persistent storage because Colab runtime storage is temporary.
 
 ## Shared evaluation
 
