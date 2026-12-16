@@ -7,6 +7,10 @@
 
 The split follows the public benchmark loader's numeric ordering. Trial disjointness and force units are not verified; pilot marker detections are not tracked pin IDs. Do not commit downloaded images or credentials.
 
+## Run all four notebooks in one Colab session
+
+Open [00_run_all.ipynb](00_run_all.ipynb) in Colab with a GPU runtime and run all cells. It launches 01-04 in child kernels from pinned sources (03 currently comes from Amanda's pinned revision because it is not on main), prompts once for your Hugging Face token, and stages every artifact under a fresh `WORK_ROOT` run directory. Set `EXISTING_MANIFEST`, `EXISTING_CNN`, `EXISTING_GNN`, or `GNN_WEIGHTS_DIR` to reuse finished work; set `WORK_ROOT` to persistent storage because Colab runtime storage is temporary.
+
 ## Shared evaluation
 
 Export CNN and GNN predictions using [the shared CSV contract](prediction_export.md), then open [04_evaluation_and_report.ipynb](04_evaluation_and_report.ipynb) in Jupyter or Colab. It consumes the shared manifest and prediction CSVs; it does not run model training.
