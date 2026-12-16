@@ -21,7 +21,8 @@ Method:
    is marked missing (NaN). Missing pins become valid = 0 in the GNN.
 
 Output folder (the format gnn/data.py reads):
-    manifest.csv       the shared manifest columns, plus match_rate per frame
+    manifest.csv       the shared manifest columns, plus per-frame match_rate,
+                       n_detections (raw), n_detections_merged, n_rejected_inconsistent
     pins.npz           sample_ids, pins (N, P, 2) with NaN = missing, ref_pins (P, 2)
     tracking_qa.json   match statistics; qa_*.png overlays for visual checking
 
@@ -253,6 +254,9 @@ def main(argv=None):
     args.out.mkdir(parents=True, exist_ok=True)
     out_df = df.copy()
     out_df["match_rate"] = rate
+    out_df["n_detections"] = [len(d) for d in dets]
+    out_df["n_detections_merged"] = [len(merge_close(d, matcher.merge)) for d in dets]
+    out_df["n_rejected_inconsistent"] = rejected
     out_df.to_csv(args.out / "manifest.csv", index=False)
     np.savez_compressed(args.out / "pins.npz", sample_ids=df["sample_id"].astype(str).to_numpy(),
                         pins=pins.astype(np.float32), ref_pins=ref.astype(np.float32))

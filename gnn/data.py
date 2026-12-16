@@ -19,9 +19,16 @@ import pandas as pd
 import torch
 from torch_geometric.data import Data
 
-from .pin_graph import AREA, DISP, NUM_FEATURES, PinLayout
+from .pin_graph import AREA, DISP, NUM_FEATURES, POS, PinLayout
 
 FORCE_COLS = ["fx", "fy", "fz"]
+# Feature sets for ablations (all keep the same 6 columns so the model is identical):
+#   full            rest position, displacement, area change, valid flag
+#   no_area         as full, area change set to 0 (tests the Tac-VGNN-style area feature)
+#   positions_only  CURRENT pin position + valid flag only: no rest reference, so no
+#                   displacement or area change (tests whether the reference layout helps).
+#                   Untracked pins still sit at their rest position, flagged valid = 0.
+FEATURE_SETS = ("full", "no_area", "positions_only")
 SPLITS = ("train", "val", "test")
 
 
@@ -31,13 +38,14 @@ class PinData:
     sample_ids: np.ndarray            # (N,)
     split: np.ndarray                 # (N,) 'train' / 'val' / 'test'
     trial_ids: np.ndarray | None      # (N,) or None
-    forces: np.ndarray                # (N, 3) newtons, original sign convention
+    forces: np.ndarray                # (N, 3) as supplied (units unconfirmed), original sign convention
     pins: np.ndarray                  # (N, P, 2) raw pixel positions, NaN = missing
     layouts: list[PinLayout]          # one per distinct reference frame
     layout_of: np.ndarray             # (N,) index into layouts
     feat_scale: np.ndarray = field(default=None)   # (F,) divide raw features by this
     y_mean: np.ndarray = field(default=None)       # (3,)
     y_std: np.ndarray = field(default=None)        # (3,)
+    features: str = "full"                         # one of FEATURE_SETS
 
     def idx(self, split: str) -> np.ndarray:
         return np.flatnonzero(self.split == split)
@@ -50,7 +58,14 @@ class PinData:
     def graph(self, i: int, pins: np.ndarray | None = None) -> Data:
         """Standardised PyG graph for sample i."""
         layout = self.layouts[self.layout_of[i]]
-        x = self.raw_features(i, pins) / self.feat_scale
+        raw = self.raw_features(i, pins)
+        if self.features == "positions_only":
+            raw[:, POS] = raw[:, POS] + raw[:, DISP]      # current position (same units)
+            raw[:, DISP] = 0.0
+            raw[:, AREA] = 0.0
+        elif self.features == "no_area":
+            raw[:, AREA] = 0.0
+        x = raw / self.feat_scale
         y = (self.forces[i] - self.y_mean) / self.y_std
         return Data(x=torch.as_tensor(x, dtype=torch.float32),
                     edge_index=torch.as_tensor(layout.edge_index),
@@ -61,8 +76,11 @@ class PinData:
         return [self.graph(i) for i in self.idx(split)]
 
 
-def load_pin_data(data_dir: str | Path, feat_scale=None, y_mean=None, y_std=None) -> PinData:
+def load_pin_data(data_dir: str | Path, feat_scale=None, y_mean=None, y_std=None,
+                  features: str = "full") -> PinData:
     """Load a data folder. Pass the saved scalers when evaluating a trained model."""
+    if features not in FEATURE_SETS:
+        raise ValueError(f"features must be one of {FEATURE_SETS}")
     data_dir = Path(data_dir)
     df = pd.read_csv(data_dir / "manifest.csv")
     missing = {"sample_id", *FORCE_COLS, "split"} - set(df.columns)
@@ -96,7 +114,7 @@ def load_pin_data(data_dir: str | Path, feat_scale=None, y_mean=None, y_std=None
         split=df["split"].to_numpy(),
         trial_ids=df["trial_id"].astype(str).to_numpy() if "trial_id" in df else None,
         forces=df[FORCE_COLS].to_numpy(dtype=np.float64),
-        pins=pins, layouts=layouts, layout_of=layout_of,
+        pins=pins, layouts=layouts, layout_of=layout_of, features=features,
     )
     _check_trial_leakage(data)
     if feat_scale is None:

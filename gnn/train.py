@@ -11,7 +11,9 @@ Outputs in --out:
     model.pt          weights + config + scalers (everything needed for inference)
     history.csv       loss and validation RMSE per epoch
     metrics.json      val/test metrics in newtons, parameter count, timings
-    predictions.csv   sample_id, split, true and predicted forces (for the CNN comparison)
+    predictions.csv   sample_id, split, true and predicted forces (val + test, for our own figures)
+    gnn_predictions.csv  test predictions in the group's shared CSV contract (prediction_export.md),
+                      for 04_evaluation_and_report.ipynb
     curves.png, pred_vs_true.png
 """
 from __future__ import annotations
@@ -30,7 +32,7 @@ import pandas as pd
 import torch
 from torch_geometric.loader import DataLoader
 
-from .data import FORCE_COLS, PinData, load_pin_data
+from .data import FEATURE_SETS, FORCE_COLS, PinData, load_pin_data
 from .metrics import force_metrics
 from .models import CONV_TYPES, PinGNN, count_parameters
 
@@ -82,7 +84,7 @@ def train(args, data: PinData, device) -> tuple[PinGNN, pd.DataFrame, float]:
             wait += 1
         if epoch % 10 == 0 or epoch == 1:
             print(f"epoch {epoch:4d}  train MSE(std) {history[-1]['train_mse_std']:.4f}  "
-                  f"val RMSE_all {val_rmse:.4f} N  (best {best:.4f})")
+                  f"val RMSE_all {val_rmse:.4f}  (best {best:.4f})")
         if wait >= args.patience:
             print(f"early stop at epoch {epoch}")
             break
@@ -112,12 +114,24 @@ def latency_ms(model, data: PinData, idx, device, n=100) -> dict:
             "model_ms_median": 1e3 * float(np.median(t_model))}
 
 
+def export_shared_predictions(test: pd.DataFrame, seed: int, path: Path) -> None:
+    """Test predictions in the group's shared CSV contract (prediction_export.md):
+    one row per test sample, original force scale, no ground truth, failed rows blank."""
+    pred = test[[f"{c}_pred" for c in FORCE_COLS]].to_numpy(dtype=float)
+    ok = np.isfinite(pred).all(axis=1)
+    out = pd.DataFrame({"sample_id": test["sample_id"].to_numpy(), "split": "test", "model": "gnn",
+                        "seed": int(seed), "status": np.where(ok, "ok", "failed")})
+    for k, c in enumerate(FORCE_COLS):
+        out[f"pred_{c}"] = [repr(float(v)) if good else "" for v, good in zip(pred[:, k], ok)]
+    out.to_csv(path, index=False)
+
+
 def plot_curves(hist: pd.DataFrame, path: Path) -> None:
     fig, ax = plt.subplots(1, 2, figsize=(10, 3.5))
     ax[0].plot(hist["epoch"], hist["train_mse_std"])
     ax[0].set(xlabel="epoch", ylabel="training MSE (standardised forces)", yscale="log")
     ax[1].plot(hist["epoch"], hist["val_rmse_all_N"])
-    ax[1].set(xlabel="epoch", ylabel="validation RMSE$_{all}$ (N)")
+    ax[1].set(xlabel="epoch", ylabel="validation RMSE$_{all}$ (force units)")
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
@@ -130,8 +144,8 @@ def plot_pred_vs_true(y, p, path: Path, title: str) -> None:
         ax[k].scatter(y[:, k], p[:, k], s=6, alpha=0.5)
         ax[k].plot([lo, hi], [lo, hi], "k--", lw=1, label="y = x")
         rmse = np.sqrt(np.mean((p[:, k] - y[:, k]) ** 2))
-        ax[k].set(xlabel=f"true {name} (N)", ylabel=f"predicted {name} (N)",
-                  title=f"{name}: RMSE {rmse:.3f} N")
+        ax[k].set(xlabel=f"true {name}", ylabel=f"predicted {name}",
+                  title=f"{name}: RMSE {rmse:.3f}")
         ax[k].legend(loc="upper left")
     fig.suptitle(title)
     fig.tight_layout()
@@ -146,6 +160,8 @@ def main(argv=None):
     ap.add_argument("--eval-only", action="store_true",
                     help="TRAIN = False: load model.pt from --out and only evaluate")
     ap.add_argument("--conv", choices=CONV_TYPES, default="gat")
+    ap.add_argument("--features", choices=FEATURE_SETS, default="full",
+                    help="node feature set (ablations); see data.py")
     ap.add_argument("--hidden", type=int, default=64)
     ap.add_argument("--layers", type=int, default=3)
     ap.add_argument("--heads", type=int, default=4)
@@ -167,13 +183,14 @@ def main(argv=None):
     if args.eval_only:
         ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
         cfg = ckpt["config"]
-        data = load_pin_data(args.data_dir, ckpt["feat_scale"], ckpt["y_mean"], ckpt["y_std"])
+        data = load_pin_data(args.data_dir, ckpt["feat_scale"], ckpt["y_mean"], ckpt["y_std"],
+                             features=cfg.get("features", "full"))
         model = PinGNN(cfg["conv"], cfg["hidden"], cfg["layers"], cfg["heads"], cfg["dropout"]).to(device)
         model.load_state_dict(ckpt["state_dict"])
         train_time = ckpt.get("train_time_s")
         print(f"Loaded {ckpt_path} (conv={cfg['conv']})")
     else:
-        data = load_pin_data(args.data_dir)
+        data = load_pin_data(args.data_dir, features=args.features)
         print(f"{len(data.sample_ids)} samples | train {len(data.idx('train'))} "
               f"val {len(data.idx('val'))} test {len(data.idx('test'))} | "
               f"{data.layouts[0].num_pins} pins, {data.layouts[0].edge_index.shape[1] // 2} edges | "
@@ -181,7 +198,7 @@ def main(argv=None):
         model, hist, train_time = train(args, data, device)
         hist.to_csv(args.out / "history.csv", index=False)
         plot_curves(hist, args.out / "curves.png")
-        cfg = {k: getattr(args, k) for k in ("conv", "hidden", "layers", "heads", "dropout",
+        cfg = {k: getattr(args, k) for k in ("conv", "features", "hidden", "layers", "heads", "dropout",
                                              "lr", "weight_decay", "batch_size", "seed")}
         torch.save({"state_dict": model.state_dict(), "config": cfg,
                     "feat_scale": data.feat_scale, "y_mean": data.y_mean, "y_std": data.y_std,
@@ -205,11 +222,12 @@ def main(argv=None):
                               f"GNN ({cfg['conv']}) on the held-out test split")
     metrics["latency"] = latency_ms(model, data, data.idx("test"), device)
     pd.concat(rows).to_csv(args.out / "predictions.csv", index=False)
+    export_shared_predictions(rows[-1], cfg["seed"], args.out / "gnn_predictions.csv")
     (args.out / "metrics.json").write_text(json.dumps(metrics, indent=2))
 
     t = metrics["test"]
     print(f"TEST  RMSE x {t['rmse_x']:.3f}  y {t['rmse_y']:.3f}  z {t['rmse_z']:.3f}  "
-          f"t {t['rmse_t']:.3f}  all {t['rmse_all']:.3f} N | MAE all {t['mae_all']:.3f} N | "
+          f"t {t['rmse_t']:.3f}  all {t['rmse_all']:.3f} | MAE all {t['mae_all']:.3f} | "
           f"{metrics['parameters']} params | {metrics['latency']['model_ms_median']:.2f} ms/frame")
     print(f"Saved to {args.out}")
 
