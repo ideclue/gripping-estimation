@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 NOTEBOOK = ROOT / "03_gnn_force_estimation.ipynb"
-MODULES = ["__init__", "pin_graph", "track_pins", "data", "models", "metrics", "train", "explain", "figures"]
+MODULES = ["__init__", "report_style", "pin_graph", "track_pins", "data", "models", "metrics", "train", "explain", "figures"]
 
 
 def md(text):

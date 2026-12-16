@@ -28,9 +28,11 @@ import pandas as pd
 from matplotlib.patches import FancyBboxPatch
 
 from .pin_graph import PinLayout
+from .report_style import (CONV_LABELS, FORCE_UNIT, REPORT_INK, REPORT_MODELS, REPORT_MUTED, REPORT_SPLITS,
+                           SPLIT_NAMES, export, header, image_panel, panel_title, tidy)
 from .track_pins import detect_markers
 
-SPLIT_STYLE = {"train": ("#17645d", "Train"), "val": ("#a45c0c", "Validation"), "test": ("#43569a", "Test")}
+SPLIT_STYLE = {k: (REPORT_SPLITS[k], SPLIT_NAMES[k]) for k in ("train", "val", "test")}
 POOR = 0.9   # a frame is "poor" if fewer than 90% of rest pins were matched
 CROP = (slice(130, 390), slice(220, 490))   # display crop of the 640x480 ViTacTip frame
 
@@ -51,34 +53,41 @@ def coverage(args):
     b, labels = _force_bins(mag)
     df["force_bin"], df["poor"] = b, df["match_rate"] < POOR
 
-    fig, ax = plt.subplots(1, 4, figsize=(18, 4.3))
+    fig, ax = plt.subplots(1, 4, figsize=(15, 4.2))
+    fig.subplots_adjust(left=.05, right=.99, bottom=.22, top=.74, wspace=.32)
+    header(fig, .05, .95, "Pin-tracking coverage",
+           f"ViTacTip  /  {len(df):,} frames by |F| quintile and split  /  poor frames are kept, "
+           "with missing pins flagged", gap=.065)
     x = np.arange(len(labels))
     for k, (split, (color, name)) in enumerate(SPLIT_STYLE.items()):
         d = df[df.split == split]
         g = d.groupby("force_bin")
         off = (k - 1) * 0.25
-        ax[0].errorbar(x + off, g.n_detections.mean(), g.n_detections.std(), fmt="o", color=color, capsize=3, label=name)
-        ax[1].errorbar(x + off, 100 * g.match_rate.mean(), 100 * g.match_rate.std(), fmt="o", color=color, capsize=3, label=name)
+        ax[0].errorbar(x + off, g.n_detections.mean(), g.n_detections.std(), fmt="o", ms=4, color=color,
+                       capsize=2, elinewidth=1, label=name)
+        ax[1].errorbar(x + off, 100 * g.match_rate.mean(), 100 * g.match_rate.std(), fmt="o", ms=4, color=color,
+                       capsize=2, elinewidth=1, label=name)
         ax[2].bar(x + off, 100 * g.poor.mean(), width=0.25, color=color, label=name)
-    ax[0].set(ylabel="candidate detections per frame", title="Marker detections")
-    ax[1].set(ylabel="rest pins matched (%)", title="Matched-pin fraction")
-    ax[2].set(ylabel=f"frames with < {POOR:.0%} matched (%)", title="Poor-frame rate (frames are kept)")
+    panel_title(ax[0], "Candidate detections per frame")
+    panel_title(ax[1], "Rest pins matched (%)")
+    panel_title(ax[2], f"Frames with < {POOR:.0%} matched (%)")
     for a in ax[:3]:
         a.set_xticks(x, labels, rotation=30, fontsize=8)
-        a.set_xlabel("|F| quintile (force units)")
-        a.grid(axis="y", alpha=0.3)
-        a.legend(fontsize=8)
+        a.set_xlabel(f"|F| quintile ({FORCE_UNIT})", fontsize=9)
+        tidy(a)
+    ax[0].legend(fontsize=8, frameon=False)
     edges = np.histogram_bin_edges(mag, 40)
-    ax[3].hist(mag, edges, histtype="step", lw=1.8, color="k", label=f"all frames ({len(df)})", density=True)
-    ax[3].hist(mag[~df.poor], edges, histtype="step", lw=1.5, ls="--", color="C3",
-               label=f"without poor frames ({(~df.poor).sum()})", density=True)
-    ax[3].set(xlabel="|F| (force units)", ylabel="density", title="Would dropping poor frames bias |F|?")
-    ax[3].legend(fontsize=8)
-    fig.suptitle("Pin-tracking QA and coverage, ViTacTip (all splits)", fontweight="bold")
-    fig.tight_layout()
+    ax[3].hist(mag, edges, histtype="step", lw=1.8, color=REPORT_INK, label=f"all frames ({len(df):,})", density=True)
+    ax[3].hist(mag[~df.poor], edges, histtype="step", lw=1.5, ls="--", color=REPORT_MODELS["gnn"],
+               label=f"without poor frames ({(~df.poor).sum():,})", density=True)
+    panel_title(ax[3], "|F| with and without poor frames")
+    ax[3].set_xlabel(f"|F| ({FORCE_UNIT})", fontsize=9)
+    ax[3].set_ylabel("Density", fontsize=9)
+    ax[3].set_ylim(0, ax[3].get_ylim()[1] * 1.25)
+    ax[3].legend(fontsize=8, frameon=False, loc="upper right")
+    tidy(ax[3])
     args.out.mkdir(parents=True, exist_ok=True)
-    fig.savefig(args.out / "tracking_coverage.png", dpi=200); fig.savefig(args.out / "tracking_coverage.pdf")
-    plt.close(fig)
+    export(fig, args.out / "tracking_coverage.png")
 
     table = (df.groupby(["split", "force_bin"])
                .agg(frames=("sample_id", "size"), detections_mean=("n_detections", "mean"),
@@ -106,40 +115,40 @@ def construction(args):
     ext = (CROP[1].start, CROP[1].stop, CROP[0].stop, CROP[0].start)
     ok = np.isfinite(pins[:, 0])
 
-    fig, ax = plt.subplots(1, 4, figsize=(19, 5.3))
+    f = row[["fx", "fy", "fz"]].to_numpy(float)
+    fig, ax = plt.subplots(1, 4, figsize=(15, 4.9))
+    fig.subplots_adjust(left=.01, right=.99, bottom=.12, top=.76, wspace=.04)
+    header(fig, .01, .95, "From sensor frame to pin graph",
+           f"ViTacTip sample {args.sample}  /  measured Fx {f[0]:+.3f}, Fy {f[1]:+.3f}, Fz {f[2]:+.3f} {FORCE_UNIT}",
+           gap=.06)
     for a in ax:
         a.imshow(rgb, extent=ext)
-        a.set_xticks([]); a.set_yticks([])
-    ax[0].set_title("1. Sensor frame (as recorded)")
+        image_panel(a)
+    panel_title(ax[0], "1  Sensor frame", fontsize=10)
     ax[1].scatter(det[:, 0], det[:, 1], s=45, facecolors="none", edgecolors="lime", lw=1)
-    ax[1].set_title(f"2. Candidate marker detections ({len(det)})")
+    panel_title(ax[1], f"2  Candidate detections ({len(det)})", fontsize=10)
     d = pins - ref
     ax[2].quiver(ref[ok, 0], ref[ok, 1], d[ok, 0], d[ok, 1], color="yellow", angles="xy",
                  scale_units="xy", scale=0.25, width=0.005)
     ax[2].scatter(ref[ok, 0], ref[ok, 1], s=8, c="cyan")
     ax[2].scatter(ref[~ok, 0], ref[~ok, 1], s=40, facecolors="none", edgecolors="red")
-    ax[2].set_title(f"3. Matched pins: {ok.sum()}/{len(ref)} (arrows = displacement x4\nfrom the zero-force rest layout; red = missing)")
+    panel_title(ax[2], f"3  Matched pins {ok.sum()}/{len(ref)}", fontsize=10)
     cur = np.where(ok[:, None], pins, ref)
-    for s, t in layout.edge_index.T[layout.edge_index[0] < layout.edge_index[1]]:
-        ax[3].plot(cur[[s, t], 0], cur[[s, t], 1], color="white", lw=0.6, alpha=0.8)
+    for s_, t in layout.edge_index.T[layout.edge_index[0] < layout.edge_index[1]]:
+        ax[3].plot(cur[[s_, t], 0], cur[[s_, t], 1], color="white", lw=0.6, alpha=0.8)
     ax[3].scatter(cur[ok, 0], cur[ok, 1], s=14, c="cyan", zorder=3)
     ax[3].scatter(cur[~ok, 0], cur[~ok, 1], s=14, c="red", zorder=3)
-    ax[3].set_title(f"4. Graph: {len(ref)} nodes, {layout.edge_index.shape[1] // 2} edges")
+    panel_title(ax[3], f"4  Graph: {len(ref)} nodes, {layout.edge_index.shape[1] // 2} edges", fontsize=10)
     for a in ax:
         a.set_xlim(ext[0], ext[1]); a.set_ylim(ext[2], ext[3])
-    f = row[["fx", "fy", "fz"]].to_numpy(float)
-    fig.suptitle(f"From sensor frame to pin graph: sample {args.sample}, measured F = "
-                 f"({f[0]:+.3f}, {f[1]:+.3f}, {f[2]:+.3f})", fontweight="bold")
-    fig.text(0.5, 0.015,
-             "Node features: rest position (x, y), displacement (dx, dy), cell-area change (Tac-VGNN-style), tracked flag.  "
-             "Edges: Delaunay triangulation of the rest layout (over-long boundary edges removed); fixed for every frame.  "
-             "Edge features (computed in the model): relative rest position and relative displacement of the two pins.",
-             ha="center", fontsize=8.5, wrap=True)
-    fig.tight_layout(rect=(0, 0.05, 1, 0.95))
+    fig.text(.01, .055, "Panel 3: yellow arrows show displacement from the zero-force rest layout (x4); red circles "
+             "mark missing pins.  Node features: rest position, displacement, cell-area change, tracked flag.",
+             fontsize=9, color=REPORT_MUTED)
+    fig.text(.01, .02, "Edges: Delaunay triangulation of the rest layout, fixed for every frame.  Edge features "
+             "(computed in the model): relative rest position and relative displacement.",
+             fontsize=9, color=REPORT_MUTED)
     args.out.mkdir(parents=True, exist_ok=True)
-    fig.savefig(args.out / f"graph_construction_{args.sample}.png", dpi=200)
-    fig.savefig(args.out / f"graph_construction_{args.sample}.pdf")
-    plt.close(fig)
+    export(fig, args.out / f"graph_construction_{args.sample}.png")
     print(f"Saved {args.out / f'graph_construction_{args.sample}.png'}")
 
 
@@ -164,22 +173,22 @@ def architecture(args):
         (f"Head\nMLP {2 * h} -> {h} -> 3", "#eef2fb"),
         ("Output\nFx, Fy, Fz\n(standardised,\nthen rescaled)", "#e8f1f0"),
     ]
-    fig, ax = plt.subplots(figsize=(17, 3.6))
+    fig, ax = plt.subplots(figsize=(15, 3.3))
+    fig.subplots_adjust(left=.01, right=.99, bottom=.02, top=.74)
+    header(fig, .01, .92, "GNN architecture",
+           f"{CONV_LABELS.get(cfg['conv'], cfg['conv'])} message passing  /  features: {cfg.get('features', 'full')}  /  "
+           f"{params:,} trainable parameters", gap=.1)
     ax.set_xlim(0, len(boxes) * 2.8); ax.set_ylim(0, 3); ax.axis("off")
     for k, (text, color) in enumerate(boxes):
         x0 = 0.15 + k * 2.8
-        ax.add_patch(FancyBboxPatch((x0, 0.35), 2.3, 2.3, boxstyle="round,pad=0.05", fc=color, ec="0.3"))
-        ax.text(x0 + 1.15, 1.5, text, ha="center", va="center", fontsize=9)
+        ax.add_patch(FancyBboxPatch((x0, 0.35), 2.3, 2.3, boxstyle="round,pad=0.05", fc=color, ec="#9aabb2", lw=.8))
+        ax.text(x0 + 1.15, 1.5, text, ha="center", va="center", fontsize=8.5, color=REPORT_INK, linespacing=1.35)
         if k < len(boxes) - 1:
-            ax.annotate("", (x0 + 2.75, 1.5), (x0 + 2.4, 1.5), arrowprops=dict(arrowstyle="->", lw=1.5))
-    ax.set_title(f"GNN architecture ({cfg['conv']}, features: {cfg.get('features', 'full')}), "
-                 f"{params:,} trainable parameters", fontweight="bold")
-    fig.tight_layout()
+            ax.annotate("", (x0 + 2.75, 1.5), (x0 + 2.4, 1.5),
+                        arrowprops=dict(arrowstyle="->", lw=1.3, color=REPORT_MUTED))
     args.out.mkdir(parents=True, exist_ok=True)
     name = f"architecture_{cfg['conv']}"
-    fig.savefig(args.out / f"{name}.png", dpi=200)
-    fig.savefig(args.out / f"{name}.pdf")
-    plt.close(fig)
+    export(fig, args.out / f"{name}.png")
     print(f"Saved {args.out / (name + '.png')}")
 
 

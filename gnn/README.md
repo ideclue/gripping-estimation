@@ -152,5 +152,6 @@ Outputs go to `<run-dir>/explain/`:
 | `metrics.py` | RMSE/MAE as defined in the handbook (sec. 3.5). |
 | `train.py` | Training, evaluation, timing, plots. |
 | `figures.py` | Report figures: tracking coverage, graph construction, architecture diagram, results table. |
+| `report_style.py` | Shared plot style copied from the group notebooks on `main` (colours, fonts, titles, PNG+PDF at 300 dpi). |
 | `build_notebook.py` | Generates `03_gnn_force_estimation.ipynb` from these files. |
 | `explain.py` | Pin importance: Integrated Gradients, pin masking, and a faithfulness/robustness (pin deletion) curve. |

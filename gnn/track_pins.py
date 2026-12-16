@@ -187,8 +187,11 @@ def build_reference(dets: list[np.ndarray], forces: np.ndarray, train_idx: np.nd
 
 
 def qa_figure(img_path: Path, ref, pins, title, out: Path):
+    from .report_style import REPORT_MUTED, export, header, image_panel
     img = cv2.cvtColor(cv2.imread(str(img_path)), cv2.COLOR_BGR2RGB)
-    fig, ax = plt.subplots(figsize=(6, 5.4))
+    fig, ax = plt.subplots(figsize=(6, 6.0))
+    fig.subplots_adjust(left=.02, right=.98, bottom=.08, top=.84)
+    header(fig, .02, .95, "Pin matching QA", title, gap=.05)
     ax.imshow(img[130:390, 220:490], extent=(220, 490, 390, 130))
     ok = np.isfinite(pins[:, 0])
     d = pins[ok] - ref[ok]
@@ -197,10 +200,10 @@ def qa_figure(img_path: Path, ref, pins, title, out: Path):
     ax.scatter(ref[ok, 0], ref[ok, 1], s=6, c="cyan", label="rest position")
     ax.scatter(ref[~ok, 0], ref[~ok, 1], s=30, facecolors="none", edgecolors="red",
                label="unmatched (missing)")
-    ax.set_title(title + "\nyellow arrows = displacement x4", fontsize=9)
-    ax.legend(loc="lower left", fontsize=7)
-    ax.set_xticks([]); ax.set_yticks([])
-    fig.tight_layout(); fig.savefig(out, dpi=150); plt.close(fig)
+    ax.legend(loc="lower left", fontsize=7, frameon=True)
+    image_panel(ax)
+    fig.text(.02, .03, "Yellow arrows: displacement from the rest layout (x4).", fontsize=9, color=REPORT_MUTED)
+    export(fig, out, pdf=False)
 
 
 def main(argv=None):

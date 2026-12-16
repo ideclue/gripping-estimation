@@ -35,6 +35,8 @@ from torch_geometric.loader import DataLoader
 from .data import FEATURE_SETS, FORCE_COLS, PinData, load_pin_data
 from .metrics import force_metrics
 from .models import CONV_TYPES, PinGNN, count_parameters
+from .report_style import (AXES, CONV_LABELS, FORCE_UNIT, REPORT_MODELS, REPORT_MUTED, REPORT_SPLITS, export, force_label, header,
+                           panel_title, tidy)
 
 
 def set_seed(seed: int) -> None:
@@ -143,31 +145,45 @@ def export_shared_predictions(data: PinData, pred_by_row: dict, seed: int, path:
                                 "pred_fx", "pred_fy", "pred_fz", "failure_reason"]).to_csv(path, index=False)
 
 
-def plot_curves(hist: pd.DataFrame, path: Path) -> None:
-    fig, ax = plt.subplots(1, 2, figsize=(10, 3.5))
-    ax[0].plot(hist["epoch"], hist["train_mse_std"])
-    ax[0].set(xlabel="epoch", ylabel="training MSE (standardised forces)", yscale="log")
-    ax[1].plot(hist["epoch"], hist["val_rmse_all_N"])
-    ax[1].set(xlabel="epoch", ylabel="validation RMSE$_{all}$ (force units)")
-    fig.tight_layout()
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
+def plot_curves(hist: pd.DataFrame, path: Path, conv: str = "") -> None:
+    fig, panels = plt.subplots(1, 2, figsize=(9.6, 3.5))
+    fig.subplots_adjust(left=.07, right=.98, bottom=.14, top=.72, wspace=.26)
+    name = CONV_LABELS.get(conv, conv)
+    header(fig, .07, .93, "Training curves", f"GNN ({name}) on ViTacTip pin graphs" if conv else "GNN on ViTacTip pin graphs",
+           gap=.08)
+    panels[0].plot(hist["epoch"], hist["train_mse_std"], color=REPORT_SPLITS["train"], linewidth=1.8)
+    panel_title(panels[0], "Train MSE (standardized)")
+    panels[1].plot(hist["epoch"], hist["val_rmse_all_N"], color=REPORT_SPLITS["val"], linewidth=1.8)
+    best = hist["val_rmse_all_N"].idxmin()
+    panels[1].axvline(hist["epoch"][best], color=REPORT_MUTED, linestyle="--", linewidth=.9,
+                      label=f"best epoch {int(hist['epoch'][best])}")
+    panels[1].legend(fontsize=8, frameon=False)
+    panel_title(panels[1], f"Validation RMSE, all axes ({FORCE_UNIT})")
+    for panel in panels:
+        panel.set_xlabel("Epoch", fontsize=9)
+        tidy(panel)
+    export(fig, path)
 
 
-def plot_pred_vs_true(y, p, path: Path, title: str) -> None:
-    fig, ax = plt.subplots(1, 3, figsize=(12, 4))
-    for k, name in enumerate(["$F_x$", "$F_y$", "$F_z$"]):
-        lo, hi = min(y[:, k].min(), p[:, k].min()), max(y[:, k].max(), p[:, k].max())
-        ax[k].scatter(y[:, k], p[:, k], s=6, alpha=0.5)
-        ax[k].plot([lo, hi], [lo, hi], "k--", lw=1, label="y = x")
-        rmse = np.sqrt(np.mean((p[:, k] - y[:, k]) ** 2))
-        ax[k].set(xlabel=f"true {name}", ylabel=f"predicted {name}",
-                  title=f"{name}: RMSE {rmse:.3f}")
-        ax[k].legend(loc="upper left")
-    fig.suptitle(title)
-    fig.tight_layout()
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
+def plot_pred_vs_true(y, p, path: Path, subtitle: str) -> None:
+    fig, panels = plt.subplots(1, 3, figsize=(10.2, 3.6))
+    fig.subplots_adjust(left=.07, right=.98, bottom=.13, top=.80, wspace=.28)
+    header(fig, .07, .94, "GNN force regression on ViTacTip", subtitle, gap=.055)
+    for k, (panel, axis) in enumerate(zip(panels, AXES)):
+        t, q = y[:, k], p[:, k]
+        panel.scatter(t, q, s=8, alpha=.23, color=REPORT_MODELS["gnn"], edgecolors="none", rasterized=True)
+        lo, hi = min(t.min(), q.min()), max(t.max(), q.max())
+        pad = (hi - lo) * .04 if hi > lo else .01
+        lo, hi = lo - pad, hi + pad
+        panel.plot([lo, hi], [lo, hi], "--", color=REPORT_MUTED, linewidth=.9)
+        panel.set(xlim=(lo, hi), ylim=(lo, hi), aspect="equal")
+        rmse = np.sqrt(np.mean((q - t) ** 2))
+        mae = np.mean(np.abs(q - t))
+        panel_title(panel, f"{axis.upper()}  MAE {mae:.4f}  RMSE {rmse:.4f}", fontsize=10)
+        panel.set_xlabel(force_label("Measured force"), fontsize=9)
+        tidy(panel)
+    panels[0].set_ylabel(force_label("Predicted force"), fontsize=9)
+    export(fig, path)
 
 
 def main(argv=None):
@@ -206,7 +222,7 @@ def main(argv=None):
         model.load_state_dict(ckpt["state_dict"])
         train_time = ckpt.get("train_time_s")
         if (args.out / "history.csv").is_file():      # submitted training history
-            plot_curves(pd.read_csv(args.out / "history.csv"), args.out / "curves.png")
+            plot_curves(pd.read_csv(args.out / "history.csv"), args.out / "curves.png", cfg["conv"])
         print(f"Loaded {ckpt_path} (conv={cfg['conv']})")
     else:
         data = load_pin_data(args.data_dir, features=args.features)
@@ -216,7 +232,7 @@ def main(argv=None):
               f"device {device}")
         model, hist, train_time = train(args, data, device)
         hist.to_csv(args.out / "history.csv", index=False)
-        plot_curves(hist, args.out / "curves.png")
+        plot_curves(hist, args.out / "curves.png", args.conv)
         cfg = {k: getattr(args, k) for k in ("conv", "features", "hidden", "layers", "heads", "dropout",
                                              "lr", "weight_decay", "batch_size", "seed")}
         torch.save({"state_dict": model.state_dict(), "config": cfg,
@@ -241,7 +257,7 @@ def main(argv=None):
                                   **{f"{c}_pred": p[:, k] for k, c in enumerate(FORCE_COLS)}}))
         if split == "test":
             plot_pred_vs_true(data.forces[idx], p, args.out / "pred_vs_true.png",
-                              f"GNN ({cfg['conv']}) on the held-out test split")
+                              f"{CONV_LABELS.get(cfg['conv'], cfg['conv'])} pin graph, test split ({len(idx):,} images), seed {cfg['seed']}")
     metrics["latency"] = latency_ms(model, data, data.idx_ok("test"), device)
     pd.concat(rows).to_csv(args.out / "predictions.csv", index=False)
     export_shared_predictions(data, test_pred, cfg["seed"], args.out / "gnn_predictions.csv")

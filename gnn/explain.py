@@ -42,10 +42,14 @@ from .metrics import force_metrics
 from .models import PinGNN
 from .train import predict
 from .pin_graph import AREA, DISP, VALID
+from .report_style import (AXES, AXIS_STYLES, CONV_LABELS, FORCE_UNIT, MAGNITUDE_CMAP, REPORT_INK, REPORT_MUTED,
+                           SIGNED_CMAP, export, header, image_panel, panel_title, tidy)
 
-AXIS_NAMES = ["$F_x$", "$F_y$", "$F_z$"]
+AXIS_NAMES = [a.upper() for a in AXES]
 # Test frames shared with the CNN for side-by-side figures (fixed rule, see status.md).
 SHARED_EXAMPLES = "6452,6716,7378,6567,7746"
+# Set in main(): the GPU when one is available, else the CPU.
+DEVICE = torch.device("cpu")
 
 
 def batched_forward(model, xs: torch.Tensor, edge_index: torch.Tensor) -> torch.Tensor:
@@ -53,7 +57,7 @@ def batched_forward(model, xs: torch.Tensor, edge_index: torch.Tensor) -> torch.
     xs: (B, P, F) -> (B, 3) standardised predictions."""
     b, p, f = xs.shape
     ei = torch.cat([edge_index + k * p for k in range(b)], dim=1)
-    batch = torch.arange(b).repeat_interleave(p)
+    batch = torch.arange(b, device=xs.device).repeat_interleave(p)
     return model(xs.reshape(b * p, f), ei, batch)
 
 
@@ -69,7 +73,7 @@ def integrated_gradients(model, x, edge_index, steps=32):
     """(P, 3) attribution of each pin to each standardised output, plus the
     completeness gap (sum of attributions minus (f(x) - f(baseline)))."""
     base = rest_baseline(x)
-    alphas = (torch.arange(steps, dtype=torch.float32) + 0.5) / steps      # midpoint rule
+    alphas = (torch.arange(steps, dtype=torch.float32, device=x.device) + 0.5) / steps   # midpoint rule
     xs = (base + alphas[:, None, None] * (x - base)).requires_grad_(True)  # (S, P, F)
     out = batched_forward(model, xs, edge_index)                            # (S, 3)
     attr = []
@@ -88,7 +92,7 @@ def occlusion(model, x, edge_index):
     """(P, 3): prediction(frame) - prediction(frame with pin j missing)."""
     p = x.shape[0]
     xs = x.repeat(p, 1, 1)
-    idx = torch.arange(p)
+    idx = torch.arange(p, device=x.device)
     xs[idx, idx, DISP.start] = 0.0
     xs[idx, idx, DISP.start + 1] = 0.0
     xs[idx, idx, AREA] = 0.0
@@ -105,22 +109,29 @@ def predict_with_removed(model, data: PinData, idx, remove: dict) -> np.ndarray:
         pins = data.pins[i].copy()
         pins[remove[i]] = np.nan
         graphs.append(data.graph(i, pins))
-    return predict(model, graphs, data, torch.device("cpu"))
+    return predict(model, graphs, data, DEVICE)
 
 
 def pin_map(ax, ref, values, title, cmap, vmin, vmax, arrows=None):
     sc = ax.scatter(ref[:, 0], ref[:, 1], c=values, cmap=cmap, vmin=vmin, vmax=vmax,
-                    s=70, edgecolors="k", linewidths=0.3)
+                    s=62, edgecolors=REPORT_MUTED, linewidths=0.3)
     if arrows is not None:
         ok = np.isfinite(arrows[:, 0])
-        ax.quiver(ref[ok, 0], ref[ok, 1], arrows[ok, 0], arrows[ok, 1], color="0.3",
+        ax.quiver(ref[ok, 0], ref[ok, 1], arrows[ok, 0], arrows[ok, 1], color=REPORT_INK,
                   angles="xy", scale_units="xy", scale=0.25, width=0.004)
-        ax.scatter(ref[~ok, 0], ref[~ok, 1], marker="x", c="k", s=25)
-    ax.set_title(title, fontsize=9)
+        ax.scatter(ref[~ok, 0], ref[~ok, 1], marker="x", c=REPORT_INK, s=25, linewidths=1)
+    panel_title(ax, title, fontsize=9.5)
     ax.set_aspect("equal")
     ax.invert_yaxis()           # image coordinates
-    ax.set_xticks([]); ax.set_yticks([])
+    image_panel(ax)
     return sc
+
+
+def colorbar(fig, sc, ax):
+    cb = fig.colorbar(sc, ax=ax, fraction=0.046, pad=0.02)
+    cb.ax.tick_params(labelsize=7, colors=REPORT_MUTED)
+    cb.outline.set_visible(False)
+    return cb
 
 
 def removal_curve(model, data, idx, order_of, fractions, n_pins):
@@ -146,8 +157,13 @@ def main(argv=None):
     ap.add_argument("--max-samples", type=int, default=None,
                     help="explain only a random subset of the split (faster)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--device", choices=["auto", "cpu"], default="auto",
+                    help="auto: use the GPU when one is available")
     args = ap.parse_args(argv)
 
+    global DEVICE
+    DEVICE = torch.device("cuda" if torch.cuda.is_available() and args.device != "cpu" else "cpu")
+    print(f"explain device: {DEVICE}")
     torch.manual_seed(args.seed)
     rng = np.random.default_rng(args.seed)
     ckpt = torch.load(args.run_dir / "model.pt", map_location="cpu", weights_only=False)
@@ -156,7 +172,7 @@ def main(argv=None):
         raise ValueError("explain.py expects a model trained with the full feature set")
     model = PinGNN(cfg["conv"], cfg["hidden"], cfg["layers"], cfg["heads"], cfg["dropout"])
     model.load_state_dict(ckpt["state_dict"])
-    model.eval()
+    model.to(DEVICE).eval()
     data = load_pin_data(args.data_dir, ckpt["feat_scale"], ckpt["y_mean"], ckpt["y_std"])
     if len(data.layouts) != 1:
         raise ValueError("explain.py assumes one shared rest layout")
@@ -180,11 +196,12 @@ def main(argv=None):
     gaps = []
     for n, i in enumerate(idx):
         g = data.graph(i)
-        a, gap = integrated_gradients(model, g.x, g.edge_index, args.steps)
-        ig[n] = (a * y_std).numpy()
-        occ[n] = (occlusion(model, g.x, g.edge_index) * y_std).numpy()
-        gaps.append((gap * y_std).numpy())
-    preds = predict(model, [data.graph(i) for i in idx], data, torch.device("cpu"))
+        x, ei = g.x.to(DEVICE), g.edge_index.to(DEVICE)
+        a, gap = integrated_gradients(model, x, ei, args.steps)
+        ig[n] = (a.cpu() * y_std).numpy()
+        occ[n] = (occlusion(model, x, ei).cpu() * y_std).numpy()
+        gaps.append((gap.cpu() * y_std).numpy())
+    preds = predict(model, [data.graph(i) for i in idx], data, DEVICE)
     gaps = np.abs(np.asarray(gaps))
     err = np.abs(preds - data.forces[idx])
 
@@ -232,14 +249,21 @@ def main(argv=None):
     np.savez_compressed(out / "attributions.npz", sample_ids=data.sample_ids[idx], ig=ig.astype(np.float32),
                         occlusion=occ.astype(np.float32), ref_pins=ref, predictions=preds)
 
+    name_conv = CONV_LABELS.get(cfg["conv"], cfg["conv"])
+    split_name = {"train": "training", "val": "validation", "test": "test"}[args.split]
+
     # Figure 1: where the important pins are, on average over the split.
-    fig, axes = plt.subplots(1, 3, figsize=(13, 4.6))
+    fig, axes = plt.subplots(1, 3, figsize=(11, 4.0))
+    fig.subplots_adjust(left=.02, right=.95, bottom=.03, top=.80, wspace=.22)
+    header(fig, .02, .95, "GNN pin importance per force axis",
+           f"{name_conv}  /  mean |Integrated Gradients| ({FORCE_UNIT}) over {len(idx):,} {split_name} frames, "
+           "rest-sensor baseline", gap=.065)
     mean_abs = np.abs(ig).mean(axis=0)
     for k, ax in enumerate(axes):
-        sc = pin_map(ax, ref, mean_abs[:, k], f"{AXIS_NAMES[k]}: mean |attribution|", "viridis", 0, mean_abs[:, k].max())
-        fig.colorbar(sc, ax=ax, fraction=0.046, label="force units")
-    fig.suptitle(f"Average pin importance (Integrated Gradients), GNN {cfg['conv']}, {args.split} split (n={len(idx)})")
-    fig.tight_layout(); fig.savefig(out / "pin_importance_map.png", dpi=150); plt.close(fig)
+        sc = pin_map(ax, ref, mean_abs[:, k], f"{AXIS_NAMES[k]} mean |attribution|", MAGNITUDE_CMAP,
+                     0, mean_abs[:, k].max())
+        colorbar(fig, sc, ax)
+    export(fig, out / "pin_importance_map.png")
 
     # Figure 2: single frames: the shared examples, plus this model's best and worst prediction.
     row_of = {i: n for n, i in enumerate(idx)}
@@ -249,42 +273,58 @@ def main(argv=None):
     f = data.forces[idx]
     for name, n in picks.items():
         i = idx[n]
-        fig, axes = plt.subplots(1, 3, figsize=(13, 4.9))
+        fig, axes = plt.subplots(1, 3, figsize=(11, 4.4))
+        fig.subplots_adjust(left=.02, right=.95, bottom=.09, top=.76, wspace=.22)
+        label = name.replace("_", " ").replace("shared ", "shared example ")
+        header(fig, .02, .95, f"Pin attribution, sample {data.sample_ids[i]}",
+               f"{name_conv}  /  {label}  /  attribution ({FORCE_UNIT}): red pins raise the predicted force, "
+               "blue pins lower it", gap=.065)
         for k, ax in enumerate(axes):
             lim = np.abs(ig[n, :, k]).max() + 1e-12
             sc = pin_map(ax, ref, ig[n, :, k],
-                         f"{AXIS_NAMES[k]}: measured {f[n, k]:+.3f}, predicted {preds[n, k]:+.3f}",
-                         "coolwarm", -lim, lim, arrows=data.pins[i] - ref)
-            fig.colorbar(sc, ax=ax, fraction=0.046, label="attribution (force units)")
-        fig.suptitle(f"Sample {data.sample_ids[i]} ({name.replace('_', ' ')}), GNN {cfg['conv']}: red pins push "
-                     "the prediction up, blue pins push it down; arrows = pin movement x4, x = missing pin",
-                     fontsize=10)
-        fig.tight_layout(); fig.savefig(out / f"examples_{name}.png", dpi=150); plt.close(fig)
+                         f"{AXIS_NAMES[k]}  true {f[n, k]:+.3f}  pred {preds[n, k]:+.3f}",
+                         SIGNED_CMAP, -lim, lim, arrows=data.pins[i] - ref)
+            colorbar(fig, sc, ax)
+        fig.text(.02, .03, "Arrows show pin movement from the rest layout (x4). Crosses mark pins not tracked "
+                 "in this frame.", fontsize=9, color=REPORT_MUTED)
+        export(fig, out / f"examples_{name}.png")
 
     # Figure 3: masking experiment (backs up the importance maps).
     pct = 100 * np.asarray(fractions)
-    fig, ax = plt.subplots(figsize=(6, 4.2))
-    ax.plot(pct, top[:, 0], "o-", label="most important first (IG)")
-    ax.plot(pct, low[:, 0], "^-", label="least important first (IG)")
-    m, s = rand[:, :, 0].mean(0), rand[:, :, 0].std(0)
-    ax.plot(pct, m, "s--", label=f"random (mean of {args.repeats})")
-    ax.fill_between(pct, m - s, m + s, alpha=0.2)
-    ax.set(xlabel="pins masked (%)", ylabel=f"{args.split} RMSE$_{{all}}$ (force units)",
-           title=f"Masking experiment, GNN {cfg['conv']}")
-    ax.legend(); ax.grid(alpha=0.3)
-    fig.tight_layout(); fig.savefig(out / "masking_experiment.png", dpi=150); plt.close(fig)
+    fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    fig.subplots_adjust(left=.13, right=.97, bottom=.13, top=.76)
+    header(fig, .13, .93, "Masking experiment",
+           f"{name_conv}  /  {split_name} RMSE as pins are marked untracked", gap=.07)
+    m, sd = rand[:, :, 0].mean(0), rand[:, :, 0].std(0)
+    ax.plot(pct, top[:, 0], "-", marker="o", ms=4, color=AXIS_STYLES["fz"][0], linewidth=1.8,
+            label="most important first (IG)")
+    ax.plot(pct, low[:, 0], "-", marker="^", ms=4, color=AXIS_STYLES["fx"][0], linewidth=1.8,
+            label="least important first (IG)")
+    ax.plot(pct, m, "--", marker="s", ms=4, color=AXIS_STYLES["fy"][0], linewidth=1.8,
+            label=f"random (mean of {args.repeats})")
+    ax.fill_between(pct, m - sd, m + sd, color=AXIS_STYLES["fy"][0], alpha=.15, linewidth=0)
+    panel_title(ax, f"RMSE, all axes ({FORCE_UNIT})")
+    ax.set_xlabel("Pins masked (%)", fontsize=9)
+    ax.legend(fontsize=8, frameon=False)
+    tidy(ax)
+    export(fig, out / "masking_experiment.png")
 
     # Figure 4: missing-marker robustness (random removal only).
     pct = 100 * np.asarray(rates)
-    fig, ax = plt.subplots(figsize=(6, 4.2))
-    for c, (lab, sty) in enumerate([("overall", "k-"), ("$F_x$", "C0--"), ("$F_y$", "C1--"), ("$F_z$", "C2--")]):
-        m, s = robust[:, :, c].mean(0), robust[:, :, c].std(0)
-        ax.plot(pct, m, sty, marker="o", ms=3, label=lab)
-        ax.fill_between(pct, m - s, m + s, alpha=0.15, color=sty[:-2] if sty != "k-" else "k")
-    ax.set(xlabel="markers randomly missing (%)", ylabel=f"{args.split} RMSE (force units)",
-           title=f"Robustness to missing markers, GNN {cfg['conv']} ({args.repeats} random draws)")
-    ax.legend(); ax.grid(alpha=0.3)
-    fig.tight_layout(); fig.savefig(out / "missing_marker_robustness.png", dpi=150); plt.close(fig)
+    fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    fig.subplots_adjust(left=.13, right=.97, bottom=.13, top=.76)
+    header(fig, .13, .93, "Robustness to missing markers",
+           f"{name_conv}  /  random pins marked untracked, {args.repeats} draws per rate", gap=.07)
+    curves = [("All axes", REPORT_INK, "-")] + [(a.upper(), *AXIS_STYLES[a]) for a in AXES]
+    for c, (lab, color, ls) in enumerate(curves):
+        m, sd = robust[:, :, c].mean(0), robust[:, :, c].std(0)
+        ax.plot(pct, m, linestyle=ls, marker="o", ms=3, color=color, linewidth=1.8, label=lab)
+        ax.fill_between(pct, m - sd, m + sd, color=color, alpha=.12, linewidth=0)
+    panel_title(ax, f"{split_name.capitalize()} RMSE ({FORCE_UNIT})")
+    ax.set_xlabel("Markers randomly missing (%)", fontsize=9)
+    ax.legend(fontsize=8, frameon=False, ncol=2)
+    tidy(ax)
+    export(fig, out / "missing_marker_robustness.png")
 
     print(json.dumps(summary, indent=2))
     print(f"Saved to {out}")
