@@ -3,7 +3,7 @@
 ## Current Status
 
 - [Download the self-contained preprocessing notebook](01_data_preprocessing.ipynb) for Jupyter or Colab; no standalone scripts are needed. See [the README](README.md) for individual Hugging Face access and setup.
-- The notebook audits the full ViTacTip subset, exports the shared split and training-only target statistics, and generates marker examples, split distribution plots, and a coverage table. GNN pin correspondence, models, and evaluation are still pending.
+- The preprocessing notebook audits the full ViTacTip subset and exports a shared split, training-only target statistics, and report figures. The CNN notebook is integrated; trained predictions and GNN pin correspondence are still pending.
 - Goal: compare a CNN on tactile images with a GNN on tracked pin graphs for predicting `Fx`, `Fy`, and `Fz`, then show which pins influence the GNN predictions.
 - Start with the ViTacTip force-regression subset of [TacVerse](https://huggingface.co/datasets/Lan-2025/Tactile). Authenticated range requests worked; the local coursework subset uses GelSight with markers and is not the pilot dataset.
 - Scope: lab force estimation for gentler gripping. The data does not establish fruit bruising thresholds.
@@ -13,7 +13,7 @@
 | Workstream | Owner | Status | Next action |
 | --- | --- | --- | --- |
 | Data and marker tracking | Unassigned | In progress | Use the shared manifest; verify pin correspondence on varied-load frames and investigate units, capture groups, and reference-frame availability. |
-| CNN baseline | Unassigned | Not started | Train on raw images using the shared manifest; use validation for selection and reserve test for final comparison. |
+| CNN baseline | shanel | In progress | Run `02_cnn_force_regression.ipynb` on a Colab GPU, select the checkpoint on validation, and export `cnn_predictions.csv` for shared evaluation. |
 | GNN | Amanda Stuart (Person 2), branch `user/amanda-stuart` | In progress: pin matching done, training | Finish training (4 variants + 2 feature ablations), select on validation, export `gnn_predictions.csv`, then run pin-importance checks (`gnn/explain.py`). |
 | Evaluation and explainability | Unassigned | In progress | Export real CNN/GNN test predictions using the shared CSV contract, run the evaluation notebook, and add pin-importance checks once the GNN is ready. |
 
@@ -27,6 +27,8 @@
 ## Handoff Log
 
 Add the newest entry first. Claim a workstream before editing it, then update its row and leave a handoff when you finish or get blocked.
+
+- 2026-12-16 / Integration: combined `users/ideclue` and `user/shanel` on `integration/ideclue-shanel`. The CNN notebook joins the preprocessing notebook, evaluation notebook, and shared prediction export contract. Real prediction exports and GPU validation are still pending.
 
 - 2026-12-16 / GNN evaluation hand-off (Amanda Stuart, Person 2, with Claude Code): `gnn/train.py` now also writes `gnn_predictions.csv` in the shared contract (`prediction_export.md`): one row per manifest test ID, model `gnn`, seed = training seed, original force scale, no labels; validated with the reader code of `04_evaluation_and_report.ipynb` (1,599/1,599 test IDs). Four GNN variants are training on the shared split (gat, gcn, edgeconv, mlp no-message-passing baseline), followed by two feature ablations (no area feature; current positions only, no rest reference); selection on validation only. Pin-importance checks for the Evaluation row are in `gnn/explain.py` (Integrated Gradients, pin masking with most/least-important-first and repeated random masks, separate missing-marker robustness curve). **Proposed shared test examples** for side-by-side CNN/GNN figures (fixed rule, chosen before any results): 6452 strongest press (most negative Fz); 6716 strongest shear (also a likely pin-tracking failure); 7378 median |F|; 6567 light contact (10th percentile |F|); 7746 largest Fx (outside the training Fx range). Each model adds its own best and worst prediction.
 
@@ -45,6 +47,28 @@ Add the newest entry first. Claim a workstream before editing it, then update it
 - 2026-12-16 / Data and marker tracking: downloaded the ViTacTip CSV and 20 images using ZIP range requests. The archive index lists 7,996 images; the CSV has 7,996 rows, no duplicate filenames or non-finite force values, and all 20 local images match a unique row. Markers are visible in three inspected frames; consistent tracking is not verified. The CSV contains no trial or reference-frame fields. Next: test marker detection on the pilot and confirm units, grouping, and reference data before freezing a manifest.
 
 - 2026-12-16 / Data and marker tracking: checked the public TacVerse loader and dataset listing, and confirmed the local coursework sensor is GelSight. The loader expects a per-sensor CSV with `image_name`, `fx`, `fy`, and `fz`. No archive downloaded. Next: obtain access and inspect the actual TacTip metadata and frames.
+
+```text
+Date / agent / workstream: 2026-12-16 / shanel / CNN baseline
+Done: Built 02_cnn_force_regression.ipynb — self-contained Colab notebook that
+rebuilds the shared ViTacTip manifest, fetches the ~220 MB sensor block via
+range requests, and trains ResNet-18 (ImageNet init) with the released
+benchmark recipe: 224x224 bicubic + ImageNet norm, z-scored targets from
+train stats, MSELoss + AdamW(lr=1e-4, wd=1e-4), batch 32, 10 epochs, seed 42.
+Saves best-val checkpoint, val+test predictions keyed by sample_id, metrics
+JSON, shared_examples.json (low/mid/high-|Fz| test IDs for the GNN to reuse),
+and report figures: input pipeline, architecture, training curves,
+success/failure gallery, per-axis Grad-CAM, input ablation
+(full/crop/112px, selected on val), and predictions-vs-true.
+Files or outputs: 02_cnn_force_regression.ipynb (on user/shanel)
+Verification: All code cells pass ast.parse; manifest logic run locally
+against the pinned revision — splits 4798/1599/1599 and train mean/std match
+force_audit.json exactly. Training not yet run (needs GPU).
+Decisions or blockers: ResNet-18 ImageNet init to match the released
+benchmark baseline; no augmentation to stay comparable with the GNN on
+identical rows. Best-val checkpoint restored after fixed 10-epoch run.
+Next action: Run on Colab GPU, record per-axis test MAE in supplied scale.
+```
 
 ```text
 Date / agent / workstream:
