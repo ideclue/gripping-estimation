@@ -1,0 +1,218 @@
+"""Train (or just evaluate) the pin-graph GNN for Fx, Fy, Fz.
+
+Examples (run from the repository root):
+    python -m gnn.train --data-dir data/pins --conv gat --out gnn/runs/gat
+    python -m gnn.train --data-dir data/pins --out gnn/runs/gat --eval-only   # TRAIN = False
+
+Model selection uses the validation split only; the test split is evaluated
+once, at the end, with the best-validation checkpoint.
+
+Outputs in --out:
+    model.pt          weights + config + scalers (everything needed for inference)
+    history.csv       loss and validation RMSE per epoch
+    metrics.json      val/test metrics in newtons, parameter count, timings
+    predictions.csv   sample_id, split, true and predicted forces (for the CNN comparison)
+    curves.png, pred_vs_true.png
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import platform
+import time
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import torch
+from torch_geometric.loader import DataLoader
+
+from .data import FORCE_COLS, PinData, load_pin_data
+from .metrics import force_metrics
+from .models import CONV_TYPES, PinGNN, count_parameters
+
+
+def set_seed(seed: int) -> None:
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+
+@torch.no_grad()
+def predict(model, graphs, data: PinData, device, batch_size=256) -> np.ndarray:
+    """Predictions in newtons, original sign convention, in the order of `graphs`."""
+    model.eval()
+    out = []
+    for b in DataLoader(graphs, batch_size=batch_size):
+        b = b.to(device)
+        out.append(model(b.x, b.edge_index, b.batch).cpu().numpy())
+    return np.concatenate(out) * data.y_std + data.y_mean
+
+
+def train(args, data: PinData, device) -> tuple[PinGNN, pd.DataFrame, float]:
+    model = PinGNN(args.conv, args.hidden, args.layers, args.heads, args.dropout).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=10)
+    train_loader = DataLoader(data.graphs("train"), batch_size=args.batch_size, shuffle=True)
+    val_graphs = data.graphs("val")
+    val_y = data.forces[data.idx("val")]
+
+    best, best_state, wait, history = np.inf, None, 0, []
+    t0 = time.perf_counter()
+    for epoch in range(1, args.epochs + 1):
+        model.train()
+        total = 0.0
+        for b in train_loader:
+            b = b.to(device)
+            loss = torch.nn.functional.mse_loss(model(b.x, b.edge_index, b.batch), b.y)
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            total += loss.item() * b.num_graphs
+        val_rmse = force_metrics(val_y, predict(model, val_graphs, data, device))["rmse_all"]
+        sched.step(val_rmse)
+        history.append({"epoch": epoch, "train_mse_std": total / len(train_loader.dataset),
+                        "val_rmse_all_N": val_rmse, "lr": opt.param_groups[0]["lr"]})
+        if val_rmse < best - 1e-6:
+            best, wait = val_rmse, 0
+            best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        else:
+            wait += 1
+        if epoch % 10 == 0 or epoch == 1:
+            print(f"epoch {epoch:4d}  train MSE(std) {history[-1]['train_mse_std']:.4f}  "
+                  f"val RMSE_all {val_rmse:.4f} N  (best {best:.4f})")
+        if wait >= args.patience:
+            print(f"early stop at epoch {epoch}")
+            break
+    train_time = time.perf_counter() - t0
+    model.load_state_dict(best_state)
+    return model, pd.DataFrame(history), train_time
+
+
+@torch.no_grad()
+def latency_ms(model, data: PinData, idx, device, n=100) -> dict:
+    """Per-frame inference latency (batch size 1), separate from graph building."""
+    model.eval()
+    idx = idx[:n]
+    t_feat, t_model = [], []
+    for k, i in enumerate(idx):
+        t0 = time.perf_counter()
+        g = data.graph(i).to(device)
+        t1 = time.perf_counter()
+        model(g.x, g.edge_index, torch.zeros(g.num_nodes, dtype=torch.long, device=device))
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        t2 = time.perf_counter()
+        if k >= 5:   # skip warm-up
+            t_feat.append(t1 - t0)
+            t_model.append(t2 - t1)
+    return {"graph_build_ms_median": 1e3 * float(np.median(t_feat)),
+            "model_ms_median": 1e3 * float(np.median(t_model))}
+
+
+def plot_curves(hist: pd.DataFrame, path: Path) -> None:
+    fig, ax = plt.subplots(1, 2, figsize=(10, 3.5))
+    ax[0].plot(hist["epoch"], hist["train_mse_std"])
+    ax[0].set(xlabel="epoch", ylabel="training MSE (standardised forces)", yscale="log")
+    ax[1].plot(hist["epoch"], hist["val_rmse_all_N"])
+    ax[1].set(xlabel="epoch", ylabel="validation RMSE$_{all}$ (N)")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def plot_pred_vs_true(y, p, path: Path, title: str) -> None:
+    fig, ax = plt.subplots(1, 3, figsize=(12, 4))
+    for k, name in enumerate(["$F_x$", "$F_y$", "$F_z$"]):
+        lo, hi = min(y[:, k].min(), p[:, k].min()), max(y[:, k].max(), p[:, k].max())
+        ax[k].scatter(y[:, k], p[:, k], s=6, alpha=0.5)
+        ax[k].plot([lo, hi], [lo, hi], "k--", lw=1, label="y = x")
+        rmse = np.sqrt(np.mean((p[:, k] - y[:, k]) ** 2))
+        ax[k].set(xlabel=f"true {name} (N)", ylabel=f"predicted {name} (N)",
+                  title=f"{name}: RMSE {rmse:.3f} N")
+        ax[k].legend(loc="upper left")
+    fig.suptitle(title)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data-dir", type=Path, required=True)
+    ap.add_argument("--out", type=Path, default=Path("gnn/runs/default"))
+    ap.add_argument("--eval-only", action="store_true",
+                    help="TRAIN = False: load model.pt from --out and only evaluate")
+    ap.add_argument("--conv", choices=CONV_TYPES, default="gat")
+    ap.add_argument("--hidden", type=int, default=64)
+    ap.add_argument("--layers", type=int, default=3)
+    ap.add_argument("--heads", type=int, default=4)
+    ap.add_argument("--dropout", type=float, default=0.1)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--weight-decay", type=float, default=1e-4)
+    ap.add_argument("--batch-size", type=int, default=32)
+    ap.add_argument("--epochs", type=int, default=300)
+    ap.add_argument("--patience", type=int, default=40)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--cpu", action="store_true", help="force CPU even if a GPU is available")
+    args = ap.parse_args(argv)
+
+    set_seed(args.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
+    args.out.mkdir(parents=True, exist_ok=True)
+    ckpt_path = args.out / "model.pt"
+
+    if args.eval_only:
+        ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+        cfg = ckpt["config"]
+        data = load_pin_data(args.data_dir, ckpt["feat_scale"], ckpt["y_mean"], ckpt["y_std"])
+        model = PinGNN(cfg["conv"], cfg["hidden"], cfg["layers"], cfg["heads"], cfg["dropout"]).to(device)
+        model.load_state_dict(ckpt["state_dict"])
+        train_time = ckpt.get("train_time_s")
+        print(f"Loaded {ckpt_path} (conv={cfg['conv']})")
+    else:
+        data = load_pin_data(args.data_dir)
+        print(f"{len(data.sample_ids)} samples | train {len(data.idx('train'))} "
+              f"val {len(data.idx('val'))} test {len(data.idx('test'))} | "
+              f"{data.layouts[0].num_pins} pins, {data.layouts[0].edge_index.shape[1] // 2} edges | "
+              f"device {device}")
+        model, hist, train_time = train(args, data, device)
+        hist.to_csv(args.out / "history.csv", index=False)
+        plot_curves(hist, args.out / "curves.png")
+        cfg = {k: getattr(args, k) for k in ("conv", "hidden", "layers", "heads", "dropout",
+                                             "lr", "weight_decay", "batch_size", "seed")}
+        torch.save({"state_dict": model.state_dict(), "config": cfg,
+                    "feat_scale": data.feat_scale, "y_mean": data.y_mean, "y_std": data.y_std,
+                    "train_time_s": train_time}, ckpt_path)
+
+    # Evaluate on val and test with the best-validation model.
+    metrics = {"conv": cfg["conv"], "parameters": count_parameters(model),
+               "train_time_s": train_time, "device": str(device),
+               "hardware": torch.cuda.get_device_name(0) if device.type == "cuda" else platform.processor() or platform.machine(),
+               "config": cfg}
+    rows = []
+    for split in ("val", "test"):
+        idx = data.idx(split)
+        p = predict(model, data.graphs(split), data, device)
+        metrics[split] = force_metrics(data.forces[idx], p)
+        rows.append(pd.DataFrame({"sample_id": data.sample_ids[idx], "split": split,
+                                  **{c: data.forces[idx, k] for k, c in enumerate(FORCE_COLS)},
+                                  **{f"{c}_pred": p[:, k] for k, c in enumerate(FORCE_COLS)}}))
+        if split == "test":
+            plot_pred_vs_true(data.forces[idx], p, args.out / "pred_vs_true.png",
+                              f"GNN ({cfg['conv']}) on the held-out test split")
+    metrics["latency"] = latency_ms(model, data, data.idx("test"), device)
+    pd.concat(rows).to_csv(args.out / "predictions.csv", index=False)
+    (args.out / "metrics.json").write_text(json.dumps(metrics, indent=2))
+
+    t = metrics["test"]
+    print(f"TEST  RMSE x {t['rmse_x']:.3f}  y {t['rmse_y']:.3f}  z {t['rmse_z']:.3f}  "
+          f"t {t['rmse_t']:.3f}  all {t['rmse_all']:.3f} N | MAE all {t['mae_all']:.3f} N | "
+          f"{metrics['parameters']} params | {metrics['latency']['model_ms_median']:.2f} ms/frame")
+    print(f"Saved to {args.out}")
+
+
+if __name__ == "__main__":
+    main()

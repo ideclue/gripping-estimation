@@ -13,7 +13,7 @@
 | --- | --- | --- | --- |
 | Data and marker tracking | Unassigned | Not started | Inspect the data layout and visually verify that pins can be tracked across a few frames. |
 | CNN baseline | Unassigned | Not started | Train on raw images once the shared manifest is ready. |
-| GNN | Unassigned | Not started | Build a graph from reference pin positions once the tracking output is available. |
+| GNN | Amanda Stuart (Person 2), branch `user/amanda-stuart` | In progress: code written, waiting for data | Train on the real pin data once the tracking output is available (format in `gnn/README.md`); then add pin-importance explanations. |
 | Evaluation and explainability | Unassigned | Not started | Define per-axis MAE and the pin-masking comparison before training finishes. |
 
 ## Shared Contract
@@ -33,4 +33,13 @@ Files or outputs:
 Verification (command and result, or not run):
 Decisions or blockers:
 Next action:
+```
+
+```text
+Date / agent / workstream: 2026-12-16 / Amanda Stuart (Person 2), with Claude Code / GNN
+Done: Claimed the GNN workstream. Wrote the pin-graph GNN code: Delaunay pin graph with a Tac-VGNN-style cell-area feature, PinGNN model (gat/gcn/edgeconv, plus an mlp no-graph ablation), training/evaluation script with handbook RMSE/MAE, timing, plots and a TRAIN = False switch (--eval-only).
+Files or outputs: gnn/ (README.md, pin_graph.py, data.py, models.py, metrics.py, train.py)
+Verification: Modules import cleanly. Not yet run on real data, so there are no results.
+Decisions or blockers: Blocked on the data. The GNN needs, per frame: sample_id, fx/fy/fz, split, trial_id, tracked pin positions (same pin order every frame, NaN if lost) and rest pin positions; exact format in gnn/README.md. Data workstream, please confirm or tell us the format you will produce. The pin-masking comparison (Evaluation row) overlaps with Person 2's pin-importance task: agree who owns it.
+Next action: Train on the real data when it lands; then pin-importance heatmaps (integrated gradients + pin masking).
 ```
