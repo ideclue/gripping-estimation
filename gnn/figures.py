@@ -202,8 +202,12 @@ def results(args):
     df.insert(1, "selected_on_val", ["best"] + [""] * (len(df) - 1))
     args.out.mkdir(parents=True, exist_ok=True)
     df.round(4).to_csv(args.out / "gnn_results.csv", index=False)
-    (args.out / "gnn_results.md").write_text(df.round(4).to_markdown(index=False))
-    print(df.round(4).to_markdown(index=False))
+    try:
+        text = df.round(4).to_markdown(index=False)     # needs the optional 'tabulate' package
+    except ImportError:
+        text = df.round(4).to_string(index=False)
+    (args.out / "gnn_results.md").write_text(text)
+    print(text)
 
 
 def main(argv=None):

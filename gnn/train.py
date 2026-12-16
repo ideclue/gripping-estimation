@@ -188,6 +188,8 @@ def main(argv=None):
         model = PinGNN(cfg["conv"], cfg["hidden"], cfg["layers"], cfg["heads"], cfg["dropout"]).to(device)
         model.load_state_dict(ckpt["state_dict"])
         train_time = ckpt.get("train_time_s")
+        if (args.out / "history.csv").is_file():      # submitted training history
+            plot_curves(pd.read_csv(args.out / "history.csv"), args.out / "curves.png")
         print(f"Loaded {ckpt_path} (conv={cfg['conv']})")
     else:
         data = load_pin_data(args.data_dir, features=args.features)

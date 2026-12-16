@@ -6,6 +6,30 @@ drive each force prediction) is next.
 
 Status: **pin matching done on the real ViTacTip data; GNN not trained yet.** See `status.md`.
 
+## Colab notebook (for the submission)
+
+`03_gnn_force_estimation.ipynb` (repository root) is self-contained, like `01_data_preprocessing.ipynb`:
+upload just the notebook, run notebook 01 first, then set `MANIFEST_PATH` and `DATA_ROOT`.
+
+| Setting | What happens |
+| --- | --- |
+| `TRAIN = False` (default) | Loads the submitted weights from `gnn_weights/<run>/model.pt` and evaluates. |
+| `TRAIN = True` | Retrains all variants. |
+
+The notebook runs the steps in this order:
+
+1. Pin matching.
+2. Train or evaluate every variant.
+3. Select on validation and export `gnn_predictions.csv` for `04_evaluation_and_report.ipynb`.
+4. Explainability.
+5. Report figures.
+
+The notebook is generated from the `gnn/*.py` files; regenerate it after any code change:
+
+```bash
+python -m gnn.build_notebook
+```
+
 ## Idea in one paragraph
 
 Each pin on the sensor skin becomes a graph node. Neighbouring pins are joined by edges from a
@@ -119,4 +143,6 @@ Outputs go to `<run-dir>/explain/`:
 | `models.py` | The GNN (`PinGNN`). |
 | `metrics.py` | RMSE/MAE as defined in the handbook (sec. 3.5). |
 | `train.py` | Training, evaluation, timing, plots. |
+| `figures.py` | Report figures: tracking coverage, graph construction, architecture diagram, results table. |
+| `build_notebook.py` | Generates `03_gnn_force_estimation.ipynb` from these files. |
 | `explain.py` | Pin importance: Integrated Gradients, pin masking, and a faithfulness/robustness (pin deletion) curve. |
