@@ -6,3 +6,7 @@
 4. Colab runtime storage is temporary. Download the generated figures and manifest, or point PILOT and DATA_ROOT at persistent storage before running.
 
 The split follows the public benchmark loader's numeric ordering. Trial disjointness and force units are not verified; pilot marker detections are not tracked pin IDs. Do not commit downloaded images or credentials.
+
+## Shared evaluation
+
+Export CNN and GNN predictions using [the shared CSV contract](prediction_export.md), then open [04_evaluation_and_report.ipynb](04_evaluation_and_report.ipynb) in Jupyter or Colab. It consumes the shared manifest and prediction CSVs; it does not run model training.

@@ -14,8 +14,8 @@
 | --- | --- | --- | --- |
 | Data and marker tracking | Unassigned | In progress | Use the shared manifest; verify pin correspondence on varied-load frames and investigate units, capture groups, and reference-frame availability. |
 | CNN baseline | Unassigned | Not started | Train on raw images using the shared manifest; use validation for selection and reserve test for final comparison. |
-| GNN | Amanda Stuart (Person 2), branch `user/amanda-stuart` | In progress: pin matching done | Train the GNN on the matched pins (shared split); then pin-importance explanations. |
-| Evaluation and explainability | Unassigned | Not started | Define per-axis MAE and the pin-masking comparison before training finishes. |
+| GNN | Amanda Stuart (Person 2), branch `user/amanda-stuart` | In progress: pin matching done, training | Finish training (4 variants + 2 feature ablations), select on validation, export `gnn_predictions.csv`, then run pin-importance checks (`gnn/explain.py`). |
+| Evaluation and explainability | Unassigned | In progress | Export real CNN/GNN test predictions using the shared CSV contract, run the evaluation notebook, and add pin-importance checks once the GNN is ready. |
 
 ## Shared Contract
 
@@ -27,6 +27,10 @@
 ## Handoff Log
 
 Add the newest entry first. Claim a workstream before editing it, then update its row and leave a handoff when you finish or get blocked.
+
+- 2026-12-16 / GNN evaluation hand-off (Amanda Stuart, Person 2, with Claude Code): `gnn/train.py` now also writes `gnn_predictions.csv` in the shared contract (`prediction_export.md`): one row per manifest test ID, model `gnn`, seed = training seed, original force scale, no labels; validated with the reader code of `04_evaluation_and_report.ipynb` (1,599/1,599 test IDs). Four GNN variants are training on the shared split (gat, gcn, edgeconv, mlp no-message-passing baseline), followed by two feature ablations (no area feature; current positions only, no rest reference); selection on validation only. Pin-importance checks for the Evaluation row are in `gnn/explain.py` (Integrated Gradients, pin masking with most/least-important-first and repeated random masks, separate missing-marker robustness curve). **Proposed shared test examples** for side-by-side CNN/GNN figures (fixed rule, chosen before any results): 6452 strongest press (most negative Fz); 6716 strongest shear (also a likely pin-tracking failure); 7378 median |F|; 6567 light contact (10th percentile |F|); 7746 largest Fx (outside the training Fx range). Each model adds its own best and worst prediction.
+
+- 2026-12-16 / Evaluation: drafted the shared prediction CSV contract and a separate notebook for common-cohort test metrics, coverage, and report figures. Real CNN/GNN prediction exports are still pending.
 
 - 2026-12-16 / GNN pin correspondence (Amanda Stuart, Person 2, with Claude Code): merged `users/ideclue` into `user/amanda-stuart` and added `gnn/track_pins.py`, which gives the shared notebook's marker detections stable pin IDs. It merges duplicate detections, builds a rest layout from the near-zero-force training frames, and matches each frame with one-to-one assignment guided by neighbouring pins. Verified on all 7,996 ViTacTip frames, rebuilt with the notebook's own download and manifest code (same 4,798/1,599/1,599 split and statistics): 127 rest pins; 99.4% mean match rate (98.5% in the top force quartile); pin displacement vs |F| r = 0.93; overlays checked by eye. Limitations: some strong-shear frames have likely mismatches (e.g. sample 736); pins under the contact are often missing. Observations for the data workstream: force returns to ~0 about 136 times (~57 frames apart), which may mark separate presses; consecutive IDs are only loosely related, and the ordered split keeps each split contiguous. Force magnitudes are below 1 (units still unknown). Data stays outside Git. Next: train the GNN.
 
