@@ -1,0 +1,2 @@
+# Colab already has torch, numpy, scipy, pandas and matplotlib.
+torch_geometric>=2.5
