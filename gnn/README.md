@@ -89,6 +89,26 @@ Each run writes to `--out`:
 
 Model selection uses the validation split only; the test split is scored once at the end.
 
+## Explainability (`explain.py`)
+
+```bash
+python -m gnn.explain --run-dir gnn/runs/gat --data-dir <pins folder>
+```
+
+| Method | What it measures |
+| --- | --- |
+| Integrated Gradients | How much each pin contributes to each predicted force axis, against the sensor at rest. Attributions add up to the predicted change from rest; the script reports the gap. |
+| Pin masking | How much the prediction changes when one pin goes missing. |
+| Deletion curve | Removes the most important pins first, or random pins. If the attributions are faithful, removing important pins hurts accuracy far more. The random curve also shows robustness to missing markers. |
+
+Outputs go to `<run-dir>/explain/`:
+
+- `pin_importance_map.png`
+- `examples_*.png`
+- `deletion_curve.png`
+- `explain_summary.json`
+- `attributions.npz`
+
 ## Files
 
 | File | Purpose |
@@ -99,3 +119,4 @@ Model selection uses the validation split only; the test split is scored once at
 | `models.py` | The GNN (`PinGNN`). |
 | `metrics.py` | RMSE/MAE as defined in the handbook (sec. 3.5). |
 | `train.py` | Training, evaluation, timing, plots. |
+| `explain.py` | Pin importance: Integrated Gradients, pin masking, and a faithfulness/robustness (pin deletion) curve. |
