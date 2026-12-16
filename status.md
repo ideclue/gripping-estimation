@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | Data and marker tracking | Unassigned | In progress | Use the shared manifest; verify pin correspondence on varied-load frames and investigate units, capture groups, and reference-frame availability. |
 | CNN baseline | shanel | In progress | Run `02_cnn_force_regression.ipynb` on a Colab GPU, select the checkpoint on validation, and export `cnn_predictions.csv` for shared evaluation. |
-| GNN | Amanda Stuart (Person 2), branch `user/amanda-stuart` | In progress: pin matching done, training | Finish training (4 variants + 2 feature ablations), select on validation, export `gnn_predictions.csv`, then run pin-importance checks (`gnn/explain.py`). |
+| GNN | Amanda Stuart (Person 2), branch `user/amanda-stuart` | Ready for the Colab GPU run | Run `03_gnn_force_estimation.ipynb` (or `00_run_all.ipynb`) on a GPU with `TRAIN = True` to train all six variants, select on validation, export `gnn_predictions.csv` and the pin-importance figures; then commit the final weights. |
 | Evaluation and explainability | Unassigned | In progress | Export real CNN/GNN test predictions using the shared CSV contract, run the evaluation notebook, and add pin-importance checks once the GNN is ready. |
 
 ## Shared Contract
@@ -27,6 +27,8 @@
 ## Handoff Log
 
 Add the newest entry first. Claim a workstream before editing it, then update its row and leave a handoff when you finish or get blocked.
+
+- 2026-12-16 / GNN ready for GPU run (Amanda Stuart, Person 2, with Claude Code): merged `main` into `user/amanda-stuart`. `gnn_predictions.csv` now has one row per test `sample_id` in manifest order: `ok` with Fx, Fy, Fz on the original scale, or `failed` (unreadable image, or fewer than 50% of pins matched) with blank predictions and a `failure_reason`. Each graph carries its manifest row through batching, and the order is checked. Verified on real data (passes the evaluation notebook's reader; three deliberately broken frames come out `failed` with no row shift); the real data has 0 failed frames. GNN figures now use the shared report style from `main`. Weights for GAT and GCN are in `gnn_weights/` (so `TRAIN = False` works); the other four variants were not finished on CPU and are left for the GPU run. Pin attribution now uses the GPU when available (CPU results unchanged; GPU path not yet run). Checked that `00_run_all.ipynb`'s cell filtering and setup injection work with the current GNN notebook; its `GNN_REVISION` pin should move to `main` once this branch is merged. Open: confirm force units (notebooks label N; data audit says unverified) and agree shared example IDs for the CNN and GNN figures.
 
 - 2026-12-16 / Integration: combined `users/ideclue` and `user/shanel` on `integration/ideclue-shanel`. The CNN notebook joins the preprocessing notebook, evaluation notebook, and shared prediction export contract. Real prediction exports and GPU validation are still pending.
 
