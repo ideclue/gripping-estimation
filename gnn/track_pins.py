@@ -21,8 +21,10 @@ Method:
    is marked missing (NaN). Missing pins become valid = 0 in the GNN.
 
 Output folder (the format gnn/data.py reads):
-    manifest.csv       the shared manifest columns, plus per-frame match_rate,
-                       n_detections (raw), n_detections_merged, n_rejected_inconsistent
+    manifest.csv       the shared manifest columns (every row kept), plus per-frame match_rate,
+                       n_detections (raw), n_detections_merged, n_rejected_inconsistent,
+                       tracking_ok and tracking_failure (reason; failed frames are exported
+                       as status=failed, never dropped)
     pins.npz           sample_ids, pins (N, P, 2) with NaN = missing, ref_pins (P, 2)
     tracking_qa.json   match statistics; qa_*.png overlays for visual checking
 
@@ -48,6 +50,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 AXES = ["fx", "fy", "fz"]
+MIN_MATCH_RATE = 0.5   # below this, a frame counts as a tracking failure (status=failed in the export)
 
 
 def detect_markers(gray):
@@ -210,15 +213,18 @@ def main(argv=None):
     df = pd.read_csv(args.manifest)
     forces = df[AXES].to_numpy(float)
     t0 = time.perf_counter()
-    dets = []
+    dets, unreadable = [], []
     for p in df["image_path"]:
         gray = cv2.imread(str(args.data_root / p), cv2.IMREAD_GRAYSCALE)
-        if gray is None:
-            raise FileNotFoundError(args.data_root / p)
-        dets.append(np.asarray(detect_markers(gray), dtype=np.float64).reshape(-1, 2))
+        # A missing, corrupt or wrongly sized image is recorded as a failed frame, not a crash.
+        bad = gray is None or gray.shape != (480, 640)
+        unreadable.append(bad)
+        dets.append(np.zeros((0, 2)) if bad else
+                    np.asarray(detect_markers(gray), dtype=np.float64).reshape(-1, 2))
+    unreadable = np.asarray(unreadable)
     t_detect = time.perf_counter() - t0
 
-    train_idx = np.flatnonzero(df["split"].to_numpy() == "train")
+    train_idx = np.flatnonzero((df["split"].to_numpy() == "train") & ~unreadable)
     ref, n_rest = build_reference(dets, forces, train_idx)
     matcher = PinMatcher(ref)
     t0 = time.perf_counter()
@@ -229,14 +235,23 @@ def main(argv=None):
 
     valid = np.isfinite(pins[..., 0])
     rate = valid.mean(axis=1)
+    failure = np.where(unreadable, "image missing or unreadable",
+                       np.where(rate < MIN_MATCH_RATE, f"fewer than {MIN_MATCH_RATE:.0%} of pins matched", ""))
+    ok = failure == ""
     disp = np.linalg.norm(pins - ref, axis=-1)
     mag = np.linalg.norm(forces, axis=1)
     qa = {
         "frames": len(df), "pins_in_rest_layout": len(ref),
+        "failed_frames": {"total": int((~ok).sum()), "unreadable_image": int(unreadable.sum()),
+                          "low_match_rate": int((~ok & ~unreadable).sum()),
+                          "by_split": {s: int((~ok & (df["split"] == s).to_numpy()).sum())
+                                       for s in ("train", "val", "test")},
+                          "rule": f"image unreadable, or fewer than {MIN_MATCH_RATE:.0%} of rest pins matched"},
         "pin_spacing_px": round(matcher.spacing, 2),
-        "match_rate": {"mean": float(rate.mean()), "p5": float(np.percentile(rate, 5)),
-                       "min": float(rate.min())},
-        "match_rate_by_force_quartile": [float(rate[(mag >= lo) & (mag <= hi)].mean())
+        "match_rate_readable_frames": {"mean": float(rate[~unreadable].mean()),
+                                       "p5": float(np.percentile(rate[~unreadable], 5)),
+                                       "min": float(rate[~unreadable].min())},
+        "match_rate_by_force_quartile": [float(rate[(mag >= lo) & (mag <= hi) & ~unreadable].mean())
                                          for lo, hi in zip(np.quantile(mag, [0, .25, .5, .75]),
                                                            np.quantile(mag, [.25, .5, .75, 1]))],
         "detections_per_frame_mean_after_merging_duplicates":
@@ -245,7 +260,8 @@ def main(argv=None):
         "pins_missing_in_over_20pct_of_frames": int((valid.mean(axis=0) < 0.8).sum()),
         "displacement_px": {"median": float(np.nanmedian(disp)), "p99": float(np.nanpercentile(disp, 99)),
                             "max": float(np.nanmax(disp))},
-        "corr_mean_displacement_vs_force_magnitude": float(np.corrcoef(np.nanmean(disp, axis=1), mag)[0, 1]),
+        "corr_mean_displacement_vs_force_magnitude":
+            float(np.corrcoef(np.nanmean(disp[ok], axis=1), mag[ok])[0, 1]),
         "seconds": {"detect_total": round(t_detect, 1), "match_total": round(t_match, 1)},
         "reference": f"mean matched position over the {n_rest} lowest-|F| training frames "
                      "(|F| < 0.005 where available); pins present in >= 60% of them",
@@ -257,13 +273,17 @@ def main(argv=None):
     out_df["n_detections"] = [len(d) for d in dets]
     out_df["n_detections_merged"] = [len(merge_close(d, matcher.merge)) for d in dets]
     out_df["n_rejected_inconsistent"] = rejected
+    out_df["tracking_ok"] = ok
+    out_df["tracking_failure"] = failure
     out_df.to_csv(args.out / "manifest.csv", index=False)
     np.savez_compressed(args.out / "pins.npz", sample_ids=df["sample_id"].astype(str).to_numpy(),
                         pins=pins.astype(np.float32), ref_pins=ref.astype(np.float32))
     (args.out / "tracking_qa.json").write_text(json.dumps(qa, indent=2))
     # Overlays: low, median and highest force, plus the worst-matched frame.
-    picks = {"low_force": np.argsort(mag)[len(mag) // 20], "median_force": np.argsort(mag)[len(mag) // 2],
-             "highest_force": int(np.argmax(mag)), "worst_match": int(np.argmin(rate))}
+    okr = np.flatnonzero(~unreadable)
+    by_mag = okr[np.argsort(mag[okr])]
+    picks = {"low_force": by_mag[len(by_mag) // 20], "median_force": by_mag[len(by_mag) // 2],
+             "highest_force": by_mag[-1], "worst_match": okr[np.argmin(rate[okr])]}
     for name, i in picks.items():
         f = forces[i]
         qa_figure(args.data_root / df["image_path"][i], ref, pins[i],

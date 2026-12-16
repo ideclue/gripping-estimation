@@ -21,6 +21,14 @@ The notebook runs the steps in this order:
 1. Pin matching.
 2. Train or evaluate every variant.
 3. Select on validation and export `gnn_predictions.csv` for `04_evaluation_and_report.ipynb`.
+
+**Shared export (`gnn_predictions.csv`).** One row per test `sample_id` in `force_manifest.csv`, in manifest
+order, with `pred_fx, pred_fy, pred_fz` on the original force scale. Each graph carries its manifest row index
+through batching, and `predict()` stops with an error if the batch order ever disagrees. A frame whose image is
+missing or unreadable, or where fewer than 50% of rest pins are matched, is written as `status=failed` with blank
+predictions and a `failure_reason`, never dropped. Failed frames are left out of GNN training, validation and the
+GNN's own test metrics. Pass only the selected run's file to `04_evaluation_and_report.ipynb`: every run uses
+`model=gnn` and the same seed, so two files would clash.
 4. Explainability.
 5. Report figures.
 

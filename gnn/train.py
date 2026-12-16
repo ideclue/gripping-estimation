@@ -44,12 +44,22 @@ def set_seed(seed: int) -> None:
 
 @torch.no_grad()
 def predict(model, graphs, data: PinData, device, batch_size=256) -> np.ndarray:
-    """Predictions in newtons, original sign convention, in the order of `graphs`."""
+    """Predictions on the original force scale (Fx, Fy, Fz order), in the order of `graphs`.
+
+    Every graph carries its manifest row as `idx`; after batching we check that the
+    predictions come back for exactly those rows, in order, so a prediction can never
+    be attached to the wrong sample_id."""
     model.eval()
-    out = []
-    for b in DataLoader(graphs, batch_size=batch_size):
+    out, rows = [], []
+    for b in DataLoader(graphs, batch_size=batch_size, shuffle=False):
+        rows.append(b.idx.cpu().numpy())
         b = b.to(device)
         out.append(model(b.x, b.edge_index, b.batch).cpu().numpy())
+    if not out:
+        return np.zeros((0, 3))
+    expected = np.array([int(g.idx) for g in graphs])
+    if not np.array_equal(np.concatenate(rows), expected):
+        raise RuntimeError("batched predictions are not aligned with their sample rows")
     return np.concatenate(out) * data.y_std + data.y_mean
 
 
@@ -59,7 +69,7 @@ def train(args, data: PinData, device) -> tuple[PinGNN, pd.DataFrame, float]:
     sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=10)
     train_loader = DataLoader(data.graphs("train"), batch_size=args.batch_size, shuffle=True)
     val_graphs = data.graphs("val")
-    val_y = data.forces[data.idx("val")]
+    val_y = data.forces[data.idx_ok("val")]
 
     best, best_state, wait, history = np.inf, None, 0, []
     t0 = time.perf_counter()
@@ -114,16 +124,23 @@ def latency_ms(model, data: PinData, idx, device, n=100) -> dict:
             "model_ms_median": 1e3 * float(np.median(t_model))}
 
 
-def export_shared_predictions(test: pd.DataFrame, seed: int, path: Path) -> None:
-    """Test predictions in the group's shared CSV contract (prediction_export.md):
-    one row per test sample, original force scale, no ground truth, failed rows blank."""
-    pred = test[[f"{c}_pred" for c in FORCE_COLS]].to_numpy(dtype=float)
-    ok = np.isfinite(pred).all(axis=1)
-    out = pd.DataFrame({"sample_id": test["sample_id"].to_numpy(), "split": "test", "model": "gnn",
-                        "seed": int(seed), "status": np.where(ok, "ok", "failed")})
-    for k, c in enumerate(FORCE_COLS):
-        out[f"pred_{c}"] = [repr(float(v)) if good else "" for v, good in zip(pred[:, k], ok)]
-    out.to_csv(path, index=False)
+def export_shared_predictions(data: PinData, pred_by_row: dict, seed: int, path: Path) -> None:
+    """Test predictions in the group's shared CSV contract (prediction_export.md).
+
+    One row for EVERY test sample_id of the manifest, in manifest order. Frames whose pin
+    tracking failed, or whose prediction is not finite, get status=failed, blank
+    predictions and a failure_reason; they are never dropped or filled with zeros.
+    Successful rows give pred_fx, pred_fy, pred_fz on the original force scale."""
+    rows = []
+    for i in data.idx("test"):
+        p = pred_by_row.get(i)
+        if p is not None and np.isfinite(p).all():
+            rows.append((data.sample_ids[i], "test", "gnn", int(seed), "ok", *map(repr, map(float, p)), ""))
+        else:
+            reason = data.failure[i] or ("non-finite prediction" if p is not None else "no prediction")
+            rows.append((data.sample_ids[i], "test", "gnn", int(seed), "failed", "", "", "", reason))
+    pd.DataFrame(rows, columns=["sample_id", "split", "model", "seed", "status",
+                                "pred_fx", "pred_fy", "pred_fz", "failure_reason"]).to_csv(path, index=False)
 
 
 def plot_curves(hist: pd.DataFrame, path: Path) -> None:
@@ -211,20 +228,23 @@ def main(argv=None):
                "train_time_s": train_time, "device": str(device),
                "hardware": torch.cuda.get_device_name(0) if device.type == "cuda" else platform.processor() or platform.machine(),
                "config": cfg}
-    rows = []
+    rows, test_pred = [], {}
     for split in ("val", "test"):
-        idx = data.idx(split)
+        idx = data.idx_ok(split)                       # successfully tracked frames
         p = predict(model, data.graphs(split), data, device)
         metrics[split] = force_metrics(data.forces[idx], p)
+        metrics[split]["tracking_failed_frames"] = int(len(data.idx(split)) - len(idx))
+        if split == "test":
+            test_pred = dict(zip(idx.tolist(), p))
         rows.append(pd.DataFrame({"sample_id": data.sample_ids[idx], "split": split,
                                   **{c: data.forces[idx, k] for k, c in enumerate(FORCE_COLS)},
                                   **{f"{c}_pred": p[:, k] for k, c in enumerate(FORCE_COLS)}}))
         if split == "test":
             plot_pred_vs_true(data.forces[idx], p, args.out / "pred_vs_true.png",
                               f"GNN ({cfg['conv']}) on the held-out test split")
-    metrics["latency"] = latency_ms(model, data, data.idx("test"), device)
+    metrics["latency"] = latency_ms(model, data, data.idx_ok("test"), device)
     pd.concat(rows).to_csv(args.out / "predictions.csv", index=False)
-    export_shared_predictions(rows[-1], cfg["seed"], args.out / "gnn_predictions.csv")
+    export_shared_predictions(data, test_pred, cfg["seed"], args.out / "gnn_predictions.csv")
     (args.out / "metrics.json").write_text(json.dumps(metrics, indent=2))
 
     t = metrics["test"]

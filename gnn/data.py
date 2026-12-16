@@ -42,13 +42,20 @@ class PinData:
     pins: np.ndarray                  # (N, P, 2) raw pixel positions, NaN = missing
     layouts: list[PinLayout]          # one per distinct reference frame
     layout_of: np.ndarray             # (N,) index into layouts
+    ok: np.ndarray                    # (N,) False = pin tracking failed (no prediction; exported as failed)
+    failure: np.ndarray               # (N,) failure reason, "" when ok
     feat_scale: np.ndarray = field(default=None)   # (F,) divide raw features by this
     y_mean: np.ndarray = field(default=None)       # (3,)
     y_std: np.ndarray = field(default=None)        # (3,)
     features: str = "full"                         # one of FEATURE_SETS
 
     def idx(self, split: str) -> np.ndarray:
+        """All rows of a split, including frames whose pin tracking failed."""
         return np.flatnonzero(self.split == split)
+
+    def idx_ok(self, split: str) -> np.ndarray:
+        """Rows of a split that have a usable pin graph (used for training and scoring)."""
+        return np.flatnonzero((self.split == split) & self.ok)
 
     def raw_features(self, i: int, pins: np.ndarray | None = None) -> np.ndarray:
         """Raw features of sample i (optionally with edited pins, e.g. some set to NaN)."""
@@ -73,7 +80,8 @@ class PinData:
                     idx=torch.tensor([i]))
 
     def graphs(self, split: str) -> list[Data]:
-        return [self.graph(i) for i in self.idx(split)]
+        """Graphs of the split's successfully tracked frames (each carries its row as `idx`)."""
+        return [self.graph(i) for i in self.idx_ok(split)]
 
 
 def load_pin_data(data_dir: str | Path, feat_scale=None, y_mean=None, y_std=None,
@@ -115,6 +123,10 @@ def load_pin_data(data_dir: str | Path, feat_scale=None, y_mean=None, y_std=None
         trial_ids=df["trial_id"].astype(str).to_numpy() if "trial_id" in df else None,
         forces=df[FORCE_COLS].to_numpy(dtype=np.float64),
         pins=pins, layouts=layouts, layout_of=layout_of, features=features,
+        ok=(df["tracking_ok"].astype(str).str.lower() == "true").to_numpy()
+           if "tracking_ok" in df else np.ones(len(df), dtype=bool),
+        failure=df["tracking_failure"].fillna("").astype(str).to_numpy()
+                if "tracking_failure" in df else np.full(len(df), "", dtype=object),
     )
     _check_trial_leakage(data)
     if feat_scale is None:
@@ -132,9 +144,9 @@ def _fit_scalers(data: PinData) -> None:
     centred, so a pin at rest keeps features of exactly zero. That makes
     "sensor at rest" a meaningful baseline for the explainability methods.
     """
-    tr = data.idx("train")
+    tr = data.idx_ok("train")
     if len(tr) == 0:
-        raise ValueError("no training samples")
+        raise ValueError("no successfully tracked training samples")
     raw = np.concatenate([data.raw_features(i)[None] for i in tr])     # (n, P, F)
     scale = np.ones(NUM_FEATURES)
     flat = raw.reshape(-1, NUM_FEATURES)

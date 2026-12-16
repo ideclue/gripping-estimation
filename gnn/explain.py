@@ -166,12 +166,13 @@ def main(argv=None):
     out.mkdir(exist_ok=True)
     y_std = torch.as_tensor(data.y_std, dtype=torch.float32)
 
-    idx = data.idx(args.split)
+    idx = data.idx_ok(args.split)          # frames with a usable pin graph
     if args.max_samples and args.max_samples < len(idx):
         idx = np.sort(rng.choice(idx, args.max_samples, replace=False))
     wanted = [s.strip() for s in args.samples.split(",") if s.strip()]
     id_to_row = {s: i for i, s in enumerate(data.sample_ids)}
-    extra = [id_to_row[s] for s in wanted if s in id_to_row and data.split[id_to_row[s]] == args.split]
+    extra = [id_to_row[s] for s in wanted if s in id_to_row and data.split[id_to_row[s]] == args.split
+             and data.ok[id_to_row[s]]]
     idx = np.unique(np.concatenate([idx, extra])).astype(int)
 
     ig = np.zeros((len(idx), n_pins, 3))
