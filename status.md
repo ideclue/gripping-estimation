@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | Data and marker tracking | Unassigned | In progress | Use the shared manifest; verify pin correspondence on varied-load frames and investigate units, capture groups, and reference-frame availability. |
 | CNN baseline | Unassigned | Not started | Train on raw images using the shared manifest; use validation for selection and reserve test for final comparison. |
-| GNN | Amanda Stuart (Person 2), branch `user/amanda-stuart` | In progress | Match detected markers to a rest pin layout (pin correspondence) on the shared manifest, check match quality, then train the GNN; then pin-importance explanations. |
+| GNN | Amanda Stuart (Person 2), branch `user/amanda-stuart` | In progress: pin matching done | Train the GNN on the matched pins (shared split); then pin-importance explanations. |
 | Evaluation and explainability | Unassigned | Not started | Define per-axis MAE and the pin-masking comparison before training finishes. |
 
 ## Shared Contract
@@ -27,6 +27,8 @@
 ## Handoff Log
 
 Add the newest entry first. Claim a workstream before editing it, then update its row and leave a handoff when you finish or get blocked.
+
+- 2026-12-16 / GNN pin correspondence (Amanda Stuart, Person 2, with Claude Code): merged `users/ideclue` into `user/amanda-stuart` and added `gnn/track_pins.py`, which gives the shared notebook's marker detections stable pin IDs. It merges duplicate detections, builds a rest layout from the near-zero-force training frames, and matches each frame with one-to-one assignment guided by neighbouring pins. Verified on all 7,996 ViTacTip frames, rebuilt with the notebook's own download and manifest code (same 4,798/1,599/1,599 split and statistics): 127 rest pins; 99.4% mean match rate (98.5% in the top force quartile); pin displacement vs |F| r = 0.93; overlays checked by eye. Limitations: some strong-shear frames have likely mismatches (e.g. sample 736); pins under the contact are often missing. Observations for the data workstream: force returns to ~0 about 136 times (~57 frames apart), which may mark separate presses; consecutive IDs are only loosely related, and the ordered split keeps each split contiguous. Force magnitudes are below 1 (units still unknown). Data stays outside Git. Next: train the GNN.
 
 - 2026-12-16 / GNN (Amanda Stuart, Person 2, with Claude Code): claimed the GNN workstream and added `gnn/` (README.md, pin_graph.py, data.py, models.py, metrics.py, train.py): a Delaunay pin graph with a Tac-VGNN-style cell-area feature, PinGNN (gat/gcn/edgeconv plus an mlp no-graph ablation) and a training/evaluation script with the handbook's RMSE/MAE, timing, plots and a TRAIN = False switch (`--eval-only`). The loader reads the shared `force_manifest.csv` columns directly. Verified: modules import; not yet run on real data, so no results. Because the shared manifest has no pin correspondence or rest frame, the GNN workstream will build it: match each frame's detected markers to a rest layout from the lowest-force frames. Open question for the group: the pin-masking comparison (Evaluation row) overlaps with Person 2's pin-importance task; agree who owns it.
 

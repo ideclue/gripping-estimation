@@ -1,10 +1,10 @@
 # GNN workstream (Person 2: Amanda Stuart)
 
-A graph neural network that predicts contact force (**Fx, Fy, Fz**, in newtons) from tracked
+A graph neural network that predicts contact force (**Fx, Fy, Fz**; units as supplied by TacVerse, not yet confirmed) from tracked
 tactile pins. It is half of the group's CNN-vs-GNN comparison. Explainability (which pins
 drive each force prediction) is next.
 
-Status: **code written, waiting for the real data.** No results yet. See `status.md`.
+Status: **pin matching done on the real ViTacTip data; GNN not trained yet.** See `status.md`.
 
 ## Idea in one paragraph
 
@@ -16,13 +16,44 @@ it was tracked in this frame. The area feature builds on Tac-VGNN's Voronoi feat
 from its neighbours. The result is pooled over all pins and a small MLP outputs Fx, Fy, Fz.
 Tac-VGNN estimated contact *pose*; we estimate contact *force* and add pin-level explanations.
 
-## Data format the code expects (please agree with the data workstream)
+## Step 1: pin matching (`track_pins.py`)
+
+The shared preprocessing notebook (`01_data_preprocessing.ipynb`) gives `force_manifest.csv` and the
+images, and detects ~135 markers per image as unordered dots. `track_pins.py` gives every marker a
+stable pin ID so the GNN can compute displacements:
+
+```bash
+python -m gnn.track_pins --manifest <force_manifest.csv> --data-root <DATA_ROOT> --out <pins folder>
+```
+
+How it works:
+
+1. Detection uses the shared notebook's detector, copied unchanged. Duplicate detections of one pin are merged.
+2. The rest layout is averaged over the near-zero-force *training* frames.
+3. Each frame is matched to the rest layout with one-to-one (Hungarian) assignment in several passes,
+   guided by the neighbours' movement because the skin deforms smoothly.
+4. Matches that disagree with their neighbours are marked missing.
+
+The run writes `tracking_qa.json` (match statistics) and `qa_*.png` overlays for visual checks.
+
+On the full ViTacTip set (7,996 frames, about 1.5 minutes on CPU):
+
+- **Rest layout:** 127 pins, 16.4 px apart.
+- **Match rate:** 99.4% of pins matched on average; 98.5% in the highest-force quarter of frames; 5% of frames below 96.9%.
+- **Sanity check:** mean pin displacement correlates with force magnitude at r = 0.93.
+
+Known limitations:
+
+- A few strong-shear frames contain likely mismatches (e.g. sample 736).
+- Pins directly under the contact are often unmatched, because the object covers them.
+
+## Data format the code expects
 
 One folder containing:
 
 | File | Contents |
 | --- | --- |
-| `manifest.csv` | One row per frame: `sample_id`, `fx`, `fy`, `fz` (N), `split` (`train`/`val`/`test`), `trial_id` (recommended). Extra columns are ignored. |
+| `manifest.csv` | One row per frame: `sample_id`, `fx`, `fy`, `fz`, `split` (`train`/`val`/`test`), `trial_id` (recommended). Extra columns are ignored. |
 | `pins.npz` | `sample_ids` (N,): same IDs as the manifest. `pins` (N, P, 2): pin x, y in pixels, **same pin order in every frame**, `NaN` where a pin was not tracked. `ref_pins`: rest (no-contact) pin positions, either (P, 2) for one shared reference or (N, P, 2) per frame. |
 
 The split should come from the shared manifest so the CNN and GNN use exactly the same test
@@ -62,6 +93,7 @@ Model selection uses the validation split only; the test split is scored once at
 
 | File | Purpose |
 | --- | --- |
+| `track_pins.py` | Marker detection to stable pin IDs (pin correspondence) and QA plots. |
 | `pin_graph.py` | Pins to graph: Delaunay edges, cell-area feature, node features. |
 | `data.py` | Loads the folder above, builds graphs, fits scalers on train only. |
 | `models.py` | The GNN (`PinGNN`). |
