@@ -176,10 +176,11 @@ def architecture(args):
                  f"{params:,} trainable parameters", fontweight="bold")
     fig.tight_layout()
     args.out.mkdir(parents=True, exist_ok=True)
-    fig.savefig(args.out / f"architecture_{cfg['conv']}.png", dpi=200)
-    fig.savefig(args.out / f"architecture_{cfg['conv']}.pdf")
+    name = f"architecture_{cfg['conv']}"
+    fig.savefig(args.out / f"{name}.png", dpi=200)
+    fig.savefig(args.out / f"{name}.pdf")
     plt.close(fig)
-    print(f"Saved {args.out / f'architecture_{cfg['conv']}.png'}")
+    print(f"Saved {args.out / (name + '.png')}")
 
 
 def results(args):
